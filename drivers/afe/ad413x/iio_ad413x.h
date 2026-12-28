@@ -3,7 +3,7 @@
 *   @brief  Header file of iio_ad413x
 *   @author Andrei Porumb (andrei.porumb@analog.com)
 ********************************************************************************
-* Copyright 2022(c) Analog Devices, Inc.
+* Copyright (c) 2022-2026 Analog Devices, Inc.
 *
 * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -17,6 +17,9 @@
 struct ad413x_iio_dev {
 	struct ad413x_dev *ad413x_dev;
 	struct iio_device *iio_dev;
+	struct iio_device iio_dev_desc;
+	struct iio_channel channels[16];
+	struct scan_type scan_type;
 };
 
 struct ad413x_iio_init_param {

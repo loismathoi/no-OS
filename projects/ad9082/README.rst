@@ -168,7 +168,7 @@ DMA Example
 ~~~~~~~~~~~
 
 The DMA example (variant ``dma_example``) plays a sine wave out of the DACs and
-captures ADC samples back, both over the PL AXI DMACs into the Cortex-A72 DDR.
+captures ADC samples back, both over the PL AXI DMACs into PS DDR.
 
 A sine look-up table is written to a DDR buffer and loaded, with a single
 non-cyclic transfer, into the TX data-offload in the HDL; the offload then
@@ -285,7 +285,13 @@ The Xilinx platform uses the CMake/Ninja build system via the ``no_os_build.py``
 helper script. Available variants: ``basic_example``, ``dma_example``,
 ``iio_example``. Available board: ``vpk180``.
 
-The VPK180 runs no-OS on the Versal **Cortex-A72** application processor (APU).
+The VPK180 runs no-OS on the Versal **Cortex-A72** application processor (APU),
+or on the **Cortex-R5F** real-time processor (RPU). The core is selected with
+``--target-cpu``:
+
+* no ``--target-cpu`` (default) or ``--target-cpu cortexa72``: Cortex-A72 #0
+* ``--target-cpu cortexr5``: Cortex-R5F #0
+
 A Xilinx XSA hardware handoff is required and is passed with ``--hardware``; the
 HDL design is ``ad9082_fmca_ebz`` (VPK180 variant). The Vitis 2025.1 Versal BSP
 is System-Device-Tree (SDT) flavored, which the project's ``CMakeLists.txt``
@@ -305,7 +311,7 @@ For toolchain setup and prerequisites, see the
 
    cd no-OS
 
-   # Build the basic example for the VPK180
+   # Build the basic example for the VPK180 APU (Cortex-A72)
    python tools/scripts/no_os_build.py build \
       --project ad9082 --variant basic_example --board vpk180 \
       --hardware /path/to/ad9082_fmca_ebz_vpk180/system_top.xsa
@@ -320,20 +326,53 @@ For toolchain setup and prerequisites, see the
       --project ad9082 --variant iio_example --board vpk180 \
       --hardware /path/to/ad9082_fmca_ebz_vpk180/system_top.xsa
 
-The built ELF is at
-``build/ad9082-<variant>-vpk180/build/ad9082.elf``.
+   # Build for the VPK180 RPU (Cortex-R5) -- same board and XSA,
+   # only the target CPU changes
+   python tools/scripts/no_os_build.py build \
+      --project ad9082 --variant basic_example --board vpk180 \
+      --hardware /path/to/ad9082_fmca_ebz_vpk180/system_top.xsa \
+      --target-cpu cortexr5
+
+The built ELF is at ``build/ad9082-<variant>-vpk180/build/ad9082.elf``, or
+``build/ad9082-<variant>-vpk180-cortexr5/build/ad9082.elf`` for the R5. The
+Cortex-A72 is the default; ``--target-cpu cortexa72`` selects it explicitly and
+builds the same image into ``build/ad9082-<variant>-vpk180-cortexa72``. The
+same XSA serves both cores: the Cortex-R5F (RPU) is already present in the
+Versal PS, so no separate bitstream is needed, and the R5 BSP links the app
+into DDR. The basic example prints which core it is running on
+(``Running on Cortex-A72 (APU, ...)`` / ``Running on Cortex-R5F (RPU, ...)``).
 
 .. note::
 
-   Versal is configured with a PDI over JTAG, not a ZynqMP FSBL, so the
-   ``--probe openocd --flash`` download path (FSBL/ZynqMP only) does not apply
-   here. Program the device and load the ELF with ``xsct``: extract the
-   ``system_top.pdi`` from the XSA (it is a zip), then program the PDI, reset the
-   APU and download the ELF:
+   Versal boots from a PDI over JTAG, not a ZynqMP FSBL. ``--flash`` handles
+   this: it programs the ``system_top.pdi`` from the XSA, resets the selected
+   core (Cortex-A72 #0, or Cortex-R5 #0 with ``--target-cpu cortexr5``) and downloads the
+   ELF. ``--flash`` needs a ``--probe`` value, which the Xilinx JTAG flow
+   ignores:
 
    .. code-block:: bash
 
-      # Wait a few seconds after power-on for VADJ_FMC to come up, then:
+      # In the shell where Vitis was sourced (see above). Wait a few seconds
+      # after power-on for VADJ_FMC to come up, then flash the Cortex-A72
+      # (default core):
+      python tools/scripts/no_os_build.py build \
+         --project ad9082 --variant basic_example --board vpk180 \
+         --hardware /path/to/ad9082_fmca_ebz_vpk180/system_top.xsa \
+         --probe openocd --flash
+
+      # Same for the Cortex-R5F (RPU): add --target-cpu cortexr5
+      python tools/scripts/no_os_build.py build \
+         --project ad9082 --variant basic_example --board vpk180 \
+         --hardware /path/to/ad9082_fmca_ebz_vpk180/system_top.xsa \
+         --target-cpu cortexr5 --probe openocd --flash
+
+   The PDI is programmed with ``vivado_lab`` when it is on ``PATH`` and with
+   ``xsdb`` otherwise. To run the steps by hand instead, extract the
+   ``system_top.pdi`` from the XSA (it is a zip), then program the PDI, reset
+   the APU and download the ELF with ``xsct``:
+
+   .. code-block:: bash
+
       xsct -eval '
         connect
         device program /path/to/system_top.pdi
@@ -343,5 +382,21 @@ The built ELF is at
         dow build/ad9082-basic_example-vpk180/build/ad9082.elf
         con'
 
-   The ``after 2000`` avoids a race where the A72 target is not yet enumerated
-   (it appears only once the PLM has booted the APU).
+   The ``after 2000`` avoids a race where the APU target is not yet enumerated
+   (it appears only once the PLM has booted it).
+
+   For the RPU build, a processor reset of the R5 is refused: the PDI leaves
+   the RPU cluster in reset. Reset the cores from the RPU target instead, which
+   releases them stopped, then select the R5 and download its ELF:
+
+   .. code-block:: bash
+
+      xsct -eval '
+        connect
+        device program /path/to/system_top.pdi
+        after 2000
+        targets -set -filter {name =~ "RPU*"}
+        rst -cores
+        targets -set -filter {name =~ "*Cortex-R5*#0*"}
+        dow build/ad9082-basic_example-vpk180-cortexr5/build/ad9082.elf
+        con'

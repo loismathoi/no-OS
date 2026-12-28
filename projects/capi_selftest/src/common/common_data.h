@@ -102,10 +102,22 @@ void platform_gpio_irq_disarm(void);
 #include "capi_spi.h"
 #include "capi_irq.h"
 
+#ifndef SPI_HAS_IRQ
+#define SPI_HAS_IRQ     0
+#endif /* SPI_HAS_IRQ */
+
+#ifndef SPI_HAS_DMA
+#define SPI_HAS_DMA     0
+#endif /* SPI_HAS_DMA */
+
+#ifndef SPI_HAS_TARGET
+#define SPI_HAS_TARGET  0
+#endif /* SPI_HAS_TARGET */
+
 /**
  * @brief CAPI SPI config for external loopback.
  */
-extern const struct capi_spi_config spi_controller_config;
+extern struct capi_spi_config spi_controller_config;
 /**
  * @brief CAPI SPI device descriptor for the external loopback test.
  */
@@ -115,6 +127,22 @@ extern struct capi_spi_device spi_dev;
  *	  patch .dma_handle at runtime (see STM32 spi_dma_platform_init()).
  */
 extern SPI_EXTRA_TYPE spi_extra;
+
+#ifdef SPI_TARGET_OPS
+/**
+ * @brief CAPI SPI config for the target (slave) controller in the SPI-to-SPI
+ *        loopback test.
+ */
+extern const struct capi_spi_config spi_target_config;
+/**
+ * @brief Platform-specific extra data backing spi_target_config.
+ */
+extern SPI_TARGET_EXTRA_TYPE spi_target_extra;
+/**
+ * @brief CAPI SPI device descriptor for the target controller.
+ */
+extern struct capi_spi_device spi_target_dev;
+#endif /* SPI_TARGET_OPS */
 #endif /* SPI_OPS */
 
 #ifdef IRQ_CTRL_IDENTIFIER
@@ -454,6 +482,51 @@ extern const struct capi_uart_config uart_async_config;
 #ifndef DMA_HAS_IRQ
 #define DMA_HAS_IRQ		1
 #endif /* DMA_HAS_IRQ */
+
+/*
+ *   DMA_HEAP_USED()  - bytes currently allocated from the heap, provided by
+ *                      platforms that can report it. Gates the DEINIT_OPEN
+ *                      leak check; without it the case still checks that a
+ *                      controller torn down with a channel open can be brought
+ *                      back up.
+ *   DMA_USER_HANDLE_INIT() - optional: a caller-owned handle initializer, to
+ *                      also cover the init_allocated == false teardown path.
+ *
+ *   DMA_HAS_ERR_INJECT - the platform can report a DMA error on a channel as
+ *                        the hardware would: DMA_INJECT_ERROR(chan, code)
+ *                        returns the error left in the handle, DMA_ERR_FIFO /
+ *                        DMA_ERR_TRANSFER are the codes, and
+ *                        DMA_FIFO_XFER_EXTRA_INIT configures a channel with
+ *                        its FIFO enabled. Gates the FIFO_ERR case.
+ *
+ *   DMA_HAS_BUSY_CHAN - the platform provides an interrupt-driven channel the
+ *                       BUSY case can use: DMA_IRQ_CHAN_ID,
+ *                       DMA_IRQ_XFER_EXTRA_INIT (a DMA_XFER_EXTRA_TYPE
+ *                       initializer for that channel) and DMA_IRQ_MASK(),
+ *                       which masks its interrupt line so a finished
+ *                       transfer is never reported to the driver.
+ */
+#ifndef DMA_HAS_ERR_INJECT
+#define DMA_HAS_ERR_INJECT	0
+#endif /* DMA_HAS_ERR_INJECT */
+
+#ifndef DMA_HAS_BUSY_CHAN
+#define DMA_HAS_BUSY_CHAN	0
+#endif /* DMA_HAS_BUSY_CHAN */
+
+/*
+ *   DMA_HAS_STALL_CHAN - the platform provides an interrupt-driven channel
+ *                        that can be started on a peripheral that never
+ *                        requests data, so the transfer stays in flight:
+ *                        DMA_STALL_CHAN_ID, DMA_STALL_XFER_EXTRA_INIT,
+ *                        DMA_STALL_SRC, DMA_STALL_STREAM_ENABLED(), and
+ *                        DMA_STALL_IRQ_DISABLE() / _SET_PENDING() /
+ *                        _IS_PENDING() for the channel's interrupt line.
+ *                        Gates the CLOSE_RUNNING case.
+ */
+#ifndef DMA_HAS_STALL_CHAN
+#define DMA_HAS_STALL_CHAN	0
+#endif /* DMA_HAS_STALL_CHAN */
 
 /**
  * @brief CAPI DMA configuration for the memory-to-memory tests.

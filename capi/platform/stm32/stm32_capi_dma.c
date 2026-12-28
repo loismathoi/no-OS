@@ -9,7 +9,7 @@
 #include <errno.h>
 #include <string.h>
 
-#define MAX_DMA_CHANNELS 16
+#define MAX_DMA_CHANNELS STM32_CAPI_DMA_MAX_CHANS
 
 static struct capi_dma_handle *dma_handle_singleton = NULL;
 static struct stm32_dma_chan_priv *chan_priv_map[MAX_DMA_CHANNELS];
@@ -44,6 +44,7 @@ static void stm32_capi_dma_xfer_cplt_callback(DMA_HandleTypeDef *hdma)
 	if (!chan_priv || !chan_priv->capi_chan)
 		return;
 
+	chan_priv->running = false;
 	chan_priv->completed = true;
 
 	if (chan_priv->capi_chan->xfer_complete_cb)
@@ -59,10 +60,27 @@ static void stm32_capi_dma_xfer_error_callback(DMA_HandleTypeDef *hdma)
 {
 	struct stm32_dma_chan_priv *chan_priv;
 
+#if defined(STM32F2) || defined(STM32F4) || defined(STM32F7)
+	/*
+	 * HAL_DMA_Start_IT() enables the FIFO-error interrupt whatever the mode,
+	 * and enabling the stream can raise it before xfer_start() has cleared
+	 * it again. In direct mode the FIFO is unused, so a FIFO error alone is
+	 * not a failure and the HAL does not abort the stream for it. Drop it,
+	 * and clear it from the handle: ErrorCode is sticky, so it would be
+	 * reported again at every later interrupt of this stream.
+	 */
+	if (hdma->ErrorCode == HAL_DMA_ERROR_FE &&
+	    hdma->Init.FIFOMode == DMA_FIFOMODE_DISABLE) {
+		hdma->ErrorCode = HAL_DMA_ERROR_NONE;
+		return;
+	}
+#endif
+
 	chan_priv = find_chan_priv_by_hdma(hdma);
 	if (!chan_priv)
 		return;
 
+	chan_priv->running = false;
 	chan_priv->completed = true;
 
 	if (chan_priv->capi_chan && chan_priv->capi_chan->error_cb)
@@ -74,7 +92,8 @@ static void stm32_capi_dma_xfer_error_callback(DMA_HandleTypeDef *hdma)
  * @brief Initialize the STM32 DMA controller.
  * @param handle - Pointer to the DMA handle pointer to be allocated.
  * @param config - Pointer to the DMA configuration structure.
- * @return 0 on success, negative error code otherwise.
+ * @return 0 on success, -EINVAL on bad arguments or when num_chans exceeds
+ *         STM32_CAPI_DMA_MAX_CHANS, another negative error code otherwise.
  */
 static int stm32_capi_dma_init(struct capi_dma_handle **handle,
 			       const struct capi_dma_config *config)
@@ -83,6 +102,10 @@ static int stm32_capi_dma_init(struct capi_dma_handle **handle,
 	struct stm32_dma_priv_handle *dma_priv;
 
 	if (!handle || !config)
+		return -EINVAL;
+
+	/* Channels past the callback lookup table would never be reported. */
+	if (config->num_chans > MAX_DMA_CHANNELS)
 		return -EINVAL;
 
 	if (dma_handle_singleton) {
@@ -135,8 +158,14 @@ static int stm32_capi_dma_init(struct capi_dma_handle **handle,
 	return 0;
 }
 
+static int stm32_capi_dma_deinit_chan(struct capi_dma_chan *chan);
+
 /**
  * @brief Deinitialize the STM32 DMA controller.
+ *
+ * Any channel still open is closed here, so the channel pointers the caller
+ * holds are invalid once this returns.
+ *
  * @param handle - Pointer to the DMA handle to deinitialize.
  * @return 0 on success, negative error code otherwise.
  */
@@ -151,17 +180,20 @@ static int stm32_capi_dma_deinit(struct capi_dma_handle *handle)
 	dma_priv = handle->priv;
 
 	if (dma_priv) {
-		for (i = 0; i < dma_priv->num_chans; i++) {
-			if (dma_priv->chan_privs[i]) {
-
-				if (dma_priv->chan_privs[i]->hdma.Instance)
-					HAL_DMA_DeInit(&dma_priv->chan_privs[i]->hdma);
-				if (handle->init_allocated)
-					capi_free(dma_priv->chan_privs[i]);
-			}
+		/*
+		 * init_chan() allocates the channel and its private data
+		 * whoever owns the handle, so release them through the same
+		 * path as an explicit deinit_chan().
+		 */
+		for (i = 0; dma_priv->chan_privs && i < dma_priv->num_chans; i++) {
+			if (dma_priv->chan_privs[i])
+				stm32_capi_dma_deinit_chan(
+					dma_priv->chan_privs[i]->capi_chan);
 		}
-		if (handle->init_allocated)
-			capi_free(dma_priv->chan_privs);
+
+		/* init() allocates the array even for a caller-owned handle. */
+		capi_free(dma_priv->chan_privs);
+		dma_priv->chan_privs = NULL;
 	}
 
 	memset(chan_priv_map, 0, sizeof(chan_priv_map));
@@ -235,6 +267,12 @@ static int stm32_capi_dma_init_chan(struct capi_dma_handle *handle,
 
 /**
  * @brief Deinitialize a DMA channel.
+ *
+ * Stops the stream if it is still enabled and drops an interrupt that has
+ * already latched in the NVIC, so a handler cannot run for the channel once
+ * it is freed. The interrupt line itself stays under the caller's control:
+ * mask it before closing the channel if a handler may be running.
+ *
  * @param chan - Pointer to the DMA channel to deinitialize.
  * @return 0 on success, negative error code otherwise.
  */
@@ -250,9 +288,21 @@ static int stm32_capi_dma_deinit_chan(struct capi_dma_chan *chan)
 	dma_priv = chan->handle->priv;
 
 	if (chan_priv) {
+		/*
+		 * HAL_DMA_DeInit() only asks the stream to stop. Abort first, which
+		 * waits for it, so the DMA is no longer writing memory when the
+		 * caller releases the buffers.
+		 */
+		if (chan_priv->hdma.Instance &&
+		    chan_priv->hdma.State == HAL_DMA_STATE_BUSY)
+			HAL_DMA_Abort(&chan_priv->hdma);
 
 		if (chan_priv->hdma.Instance)
 			HAL_DMA_DeInit(&chan_priv->hdma);
+
+		/* A completion latched before the stop would still be taken later. */
+		if (chan->irq_num)
+			HAL_NVIC_ClearPendingIRQ((IRQn_Type)chan->irq_num);
 
 		if (chan->id < MAX_DMA_CHANNELS)
 			chan_priv_map[chan->id] = NULL;
@@ -385,6 +435,13 @@ static int stm32_capi_dma_config_xfer(struct capi_dma_chan *chan,
 	chan_priv = chan->extra;
 	chan_extra = xfer->extra;
 
+	/*
+	 * Re-initializing a running stream stops it without any callback, and
+	 * the handle copy below would overwrite the state the HAL is using.
+	 */
+	if (chan_priv->running)
+		return -EBUSY;
+
 	if (chan_extra) {
 		chan_priv->ch_num = chan_extra->ch_num;
 		chan_priv->mem_increment = chan_extra->mem_increment;
@@ -484,7 +541,6 @@ static int stm32_capi_dma_config_xfer(struct capi_dma_chan *chan,
 	chan_priv->src = xfer->src;
 	chan_priv->dst = xfer->dst;
 	chan_priv->length = xfer->length;
-	chan_priv->completed = false;
 
 	chan->xfer = xfer;
 
@@ -494,6 +550,9 @@ static int stm32_capi_dma_config_xfer(struct capi_dma_chan *chan,
 	ret = HAL_DMA_Init(&chan_priv->hdma);
 	if (ret != HAL_OK)
 		return -EIO;
+
+	/* Armed: not completed until the transfer has been started and ended. */
+	chan_priv->completed = false;
 
 	return 0;
 }
@@ -512,7 +571,17 @@ static int stm32_capi_dma_xfer_start(struct capi_dma_chan *chan)
 		return -EINVAL;
 
 	chan_priv = chan->extra;
+
+	if (chan_priv->running)
+		return -EBUSY;
+
+	/*
+	 * Mark the channel busy before enabling the stream: with interrupts
+	 * the completion can run before HAL_DMA_Start_IT() returns, and it
+	 * must find the flag already set so that it can clear it.
+	 */
 	chan_priv->completed = false;
+	chan_priv->running = true;
 
 	if (chan->irq_num) {
 		ret = HAL_DMA_Start_IT(&chan_priv->hdma,
@@ -538,13 +607,21 @@ static int stm32_capi_dma_xfer_start(struct capi_dma_chan *chan)
 			ret = HAL_DMA_PollForTransfer(&chan_priv->hdma,
 						      HAL_DMA_FULL_TRANSFER,
 						      1000);
+			if (ret != HAL_OK)
+				/* Do not leave a timed-out stream running. */
+				HAL_DMA_Abort(&chan_priv->hdma);
+			chan_priv->running = false;
 			if (ret == HAL_OK)
 				chan_priv->completed = true;
 		}
 	}
 
-	if (ret != HAL_OK)
+	if (ret != HAL_OK) {
+		/* Nothing is in flight: do not leave the channel looking busy. */
+		chan_priv->running = false;
+		chan_priv->completed = true;
 		return -EIO;
+	}
 
 	return 0;
 }
@@ -570,6 +647,7 @@ static int stm32_capi_dma_xfer_abort(struct capi_dma_chan *chan)
 	    (chan_priv->hdma.ErrorCode != HAL_DMA_ERROR_NO_XFER))
 		return -EIO;
 
+	chan_priv->running = false;
 	chan_priv->completed = true;
 
 	return 0;

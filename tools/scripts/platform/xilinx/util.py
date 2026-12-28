@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2026 Analog Devices, Inc. All rights reserved.
+# Copyright (c) 2026 Analog Devices, Inc.
 """
 Xilinx/AMD platform utilities for no-OS build system.
 
@@ -21,6 +21,7 @@ Arguments (positional):
 """
 
 import os
+import re
 import sys
 import time
 import subprocess
@@ -42,6 +43,27 @@ def log_warn(msg):
 
 
 # ---------------------------------------------------------------------------
+# Environment
+# ---------------------------------------------------------------------------
+
+def _drop_wsl_windows_path():
+    """Remove the Windows drive mounts (/mnt/<letter>/...) from PATH on WSL.
+
+    The BSP CMake scripts call find_package() for drivers the design may not
+    have (e.g. INTC on a PS-only interrupt topology). On a miss, CMake falls
+    back to searching every prefix derived from PATH. WSL appends the Windows
+    PATH, and each lookup there crosses the slow Windows filesystem bridge,
+    which adds minutes to BSP generation with the CMake bundled in Vitis
+    2026.1. Nothing the Vitis server spawns lives on the Windows side.
+    """
+    if "microsoft" not in os.uname().release.lower():
+        return
+    kept = [p for p in os.environ.get("PATH", "").split(os.pathsep)
+            if not re.match(r"/mnt/[a-z]/", p)]
+    os.environ["PATH"] = os.pathsep.join(kept)
+
+
+# ---------------------------------------------------------------------------
 # Target filter dictionaries (PL bitstream / PS core name patterns)
 # ---------------------------------------------------------------------------
 
@@ -49,6 +71,7 @@ PL_DICT = {
     "ps7_cortexa9_0": "xc7z*",
     "psu_cortexa53_0": "PSU",
     "sys_cips_pspmc_0_psv_cortexa72_0": "Versal*",
+    "sys_cips_pspmc_0_psv_cortexr5_0": "Versal*",
     "sys_mb": "xc*",
 }
 
@@ -56,22 +79,31 @@ PS_DICT = {
     "ps7_cortexa9_0": "*Cortex-A9 MPCore #0*",
     "psu_cortexa53_0": "*Cortex-A53 #0*",
     "sys_cips_pspmc_0_psv_cortexa72_0": "*Cortex-A72 #0*",
+    "sys_cips_pspmc_0_psv_cortexr5_0": "*Cortex-R5 #0*",
     "sys_mb": "*MicroBlaze #*",
 }
 
 
 def _get_processor(hw_design, target):
-    """Get processor name from hardware design, optionally filtered by target."""
+    """Get processor name from hardware design, optionally filtered by target.
+
+    With a target, return the first cell whose name contains it, or exit
+    with an error listing the available cells if none does. Without one,
+    return the first cell.
+    """
     cells = hw_design.get_cells(hierarchical='true',
                                 filter='IP_TYPE==PROCESSOR')
     if not cells:
         return "0"
 
-    if len(cells) > 1 and target:
+    if target:
         for cell in cells:
             if target in str(cell):
                 return str(cell)
-        print(f"Warning: Target cpu '{target}' unavailable")
+        names = ", ".join(str(c) for c in cells)
+        print(f"Target cpu '{target}' not found in the XSA; "
+              f"available: {names}", file=sys.stderr)
+        sys.exit(1)
 
     return str(cells[0])
 
@@ -232,7 +264,7 @@ def _generate_mb_irq_macros(hw_design):
     # Find the AXI interrupt controller by VLNV (more reliable than name)
     intc_cell = None
     for cell in cells:
-        vlnv = cell.get('VLNV') or ''
+        vlnv = cell.VLNV or ''
         if 'axi_intc' in vlnv:
             intc_cell = cell
             break
@@ -257,7 +289,7 @@ def _generate_mb_irq_macros(hw_design):
     # Find the concat block whose dout drives the intc's intr pin
     concat_cell = None
     for cell in cells:
-        vlnv = cell.get('VLNV') or ''
+        vlnv = cell.VLNV or ''
         if 'xlconcat' in vlnv:
             pins = hw_design.get_pins(of_objects=cell)
             for pin in pins:
@@ -411,7 +443,7 @@ def _generate_ddr_macros(xsa_path, cpu):
     mb_cell = None
     cells = hw_design.get_cells()
     for cell in cells:
-        vlnv = cell.get('VLNV') or ''
+        vlnv = cell.VLNV or ''
         if 'microblaze' in vlnv.lower():
             mb_cell = cell
             break
@@ -814,21 +846,31 @@ def create_ide_workspace(ws, hw_path, hw_file, manifest_path):
                 if fname.endswith(('.h', '.hpp')):
                     all_files.append(os.path.join(inc_dir, fname))
 
-    # Create symlinks preserving relative paths from repo root
+    # Create symlinks preserving relative paths from repo root.
+    #
+    # Compare resolved paths: when the checkout is reached through a symlink,
+    # CMake records the sources under the path the shell was in, while
+    # repo_root is the resolved one. A plain prefix test would then treat every
+    # source as external.
+    real_root = os.path.realpath(repo_root) if repo_root else ""
+    # Files outside the repo (e.g. BSP headers) go flat under _external/. It
+    # is kept out of the no-os tree so the debug path mapping below, which
+    # points that tree at the repository, does not apply to them.
+    external_root = os.path.join(app_src_dir, "_external")
     symlinked = []
     for src in all_files:
         if not os.path.exists(src):
             continue
-        if repo_root and src.startswith(repo_root):
-            rel = os.path.relpath(src, repo_root)
+        real_src = os.path.realpath(src)
+        if real_root and real_src.startswith(real_root + os.sep):
+            link_path = os.path.join(symlink_root,
+                                     os.path.relpath(real_src, real_root))
         else:
-            # Files outside repo (e.g., BSP headers) go flat under _external/
-            rel = os.path.join("_external", os.path.basename(src))
-        link_path = os.path.join(symlink_root, rel)
+            link_path = os.path.join(external_root, os.path.basename(src))
         os.makedirs(os.path.dirname(link_path), exist_ok=True)
-        if os.path.exists(link_path):
+        if os.path.lexists(link_path):
             os.remove(link_path)
-        os.symlink(src, link_path)
+        os.symlink(real_src, link_path)
         symlinked.append(os.path.relpath(link_path, app_src_dir))
 
     print(f"INFO: Created {len(symlinked)} symlinks in {symlink_root}")
@@ -845,6 +887,30 @@ def create_ide_workspace(ws, hw_path, hw_file, manifest_path):
     ld.set_heap_size('0x100000')
 
     vitis.dispose()
+
+    # Make the debugger use the same file paths as the rest of the IDE.
+    #
+    # The explorer, Go to Definition and the compile database all refer to a
+    # source by its path in the symlink tree. The debug adapter does not: when
+    # the path recorded in the debug info exists, it resolves symlinks and
+    # opens the real file, so each source ends up open twice and a breakpoint
+    # set in one of the two tabs is rejected ("No debug information for this
+    # source line").
+    #
+    # When the recorded path does not exist, the adapter applies the launch
+    # configuration's path map instead and opens the mapped path as it is. So
+    # record the sources under a prefix that exists nowhere, and map that
+    # prefix to the symlink tree in the launch configuration Vitis created for
+    # the app component (the one FLOW -> Debug uses).
+    tree = os.path.abspath(symlink_root)
+    debug_root = _map_debug_paths_to_tree(
+        os.path.join(out_dir, "app", "_ide", "launch.json"), tree)
+    if not debug_root:
+        # No launch configuration to patch: fall back to the real repository
+        # paths, which at least match the tabs the debugger opens.
+        log_warn("app launch configuration not found; breakpoints will only "
+                 "work in the source tabs opened by the debugger.")
+        debug_root = real_root
 
     # Patch UserConfig.cmake to:
     # 1. Replace USER_COMPILE_SOURCES with symlinked files (preserves tree structure)
@@ -864,11 +930,23 @@ def create_ide_workspace(ws, hw_path, hw_file, manifest_path):
             content, count=1)
 
         # Add force-include flags
-        if force_includes:
-            flags = " ".join(f"-include {h}" for h in force_includes)
+        flags = [f"-include {h}" for h in force_includes]
+        # Record the sources under debug_root (see above). The trailing
+        # separators keep the mapping from matching a sibling directory whose
+        # name merely starts with the same characters. Map the resolved
+        # spelling of the tree as well, in case the build reaches the
+        # workspace through a symlink.
+        if debug_root:
+            for prefix in dict.fromkeys((tree, os.path.realpath(symlink_root))):
+                flags.append(f"-fdebug-prefix-map="
+                             f"{prefix}{os.sep}={debug_root}{os.sep}")
+        # One quoted string: the template concatenates the elements of this
+        # variable without a separator, so a CMake list would glue the flags
+        # together.
+        if flags:
             content = content.replace(
                 "set(USER_COMPILE_OTHER_FLAGS )",
-                f"set(USER_COMPILE_OTHER_FLAGS {flags})")
+                f'set(USER_COMPILE_OTHER_FLAGS "{" ".join(flags)}")')
 
         with open(user_config, "w") as f:
             f.write(content)
@@ -885,6 +963,34 @@ def create_ide_workspace(ws, hw_path, hw_file, manifest_path):
         print("INFO: Debug configuration (_ide/launch.json) staged in workspace.")
 
     print(f"INFO: IDE workspace ready: {out_dir}")
+
+
+def _map_debug_paths_to_tree(launch_json, tree):
+    """Map a virtual source prefix to ``tree`` in a Vitis launch.json.
+
+    Returns the prefix to record in the debug info, or None if the launch
+    configuration could not be updated.
+    """
+    import json
+
+    # Must not exist on the machine running the IDE, or the debug adapter
+    # would open it instead of applying the path map.
+    virtual_root = "/__no-os__"
+
+    try:
+        with open(launch_json, "r") as f:
+            launch = json.load(f)
+        configs = launch["configurations"]
+    except (OSError, ValueError, KeyError):
+        return None
+    if not configs or os.path.exists(virtual_root):
+        return None
+
+    for config in configs:
+        config["pathMap"] = [{"source": virtual_root, "destination": tree}]
+    with open(launch_json, "w") as f:
+        json.dump(launch, f, indent=2)
+    return virtual_root
 
 
 # ---------------------------------------------------------------------------
@@ -1123,11 +1229,26 @@ def _init_ps_cortexr5(session, hw_path, hw_file, jtagtarget):
     session.targets('-s', filter=_build_filter('Cortex-R5 #0', jtagtarget))
 
 
-def _init_ps_versal(session, jtagtarget):
-    """Initialize PS for Versal (cortexa72) after PDI programming."""
-    filt = _build_filter('Cortex-A72*0', jtagtarget)
-    session.targets('-s', filter=filt)
-    session.rst('-c', type='processor')
+def _is_versal(cpu):
+    """True for a Versal core (psv_cortexa72 / psv_cortexr5)."""
+    return "_psv_" in cpu or cpu.startswith("psv_")
+
+
+def _init_ps_versal(session, cpu, jtagtarget):
+    """Initialize the Versal core (A72 or R5) after PDI programming."""
+    if "cortexr5" in cpu:
+        # The PDI leaves the RPU cluster in reset, and a processor reset
+        # is refused while it is active ("RPU reset is active"). Reset
+        # the cores from the RPU target instead; that releases them,
+        # stopped, ready for the ELF download.
+        session.targets('-s', filter=_build_filter('RPU*', jtagtarget))
+        session.rst('-c', type='cores')
+        session.targets('-s', filter=_build_filter('Cortex-R5*0',
+                                                   jtagtarget))
+    else:
+        session.targets('-s', filter=_build_filter('Cortex-A72*0',
+                                                   jtagtarget))
+        session.rst('-c', type='processor')
     time.sleep(2)
     session.configparams('force-mem-accesses', 1)
 
@@ -1292,7 +1413,7 @@ def upload(hw_path, hw_file, binary, target, fsbl_file, jtagtarget):
     """Upload ELF to target via JTAG.
 
     Supports: ZynqMP (cortexa53), Zynq-7000 (cortexa9),
-    Cortex-R5, MicroBlaze, Versal (cortexa72).
+    MicroBlaze, Versal (cortexa72, cortexr5).
     """
     import xsdb
 
@@ -1302,9 +1423,16 @@ def upload(hw_path, hw_file, binary, target, fsbl_file, jtagtarget):
         cpu = f.read().strip()
     print(f"INFO: Upload target: {cpu}")
 
+    # Refuse unsupported cores (e.g. the ZynqMP Cortex-R5) before touching
+    # the board, not after the bitstream and PS init have run.
+    if cpu not in PS_DICT:
+        print(f"ERROR: --flash does not support '{cpu}' yet",
+              file=sys.stderr)
+        sys.exit(1)
+
     session = xsdb.start_debug_session()
 
-    if "cortexa72" in cpu:
+    if _is_versal(cpu):
         # Versal flow: device_program for PDI, then ELF download
         _upload_versal(session, hw_path, hw_file, cpu, binary, jtagtarget)
     else:
@@ -1316,7 +1444,7 @@ def upload(hw_path, hw_file, binary, target, fsbl_file, jtagtarget):
 
 
 def _upload_versal(session, hw_path, hw_file, cpu, binary, jtagtarget):
-    """Upload flow for Versal: device_program + A72 init + ELF download."""
+    """Upload flow for Versal: device_program + A72/R5 init + ELF download."""
     # The PDI is extracted from the .xsa at configure time (CMake
     # extract_xsa_members -> hw_path). Its name inside the XSA may differ from
     # the XSA filename, so glob for it.
@@ -1328,10 +1456,32 @@ def _upload_versal(session, hw_path, hw_file, cpu, binary, jtagtarget):
         sys.exit(1)
     pdi_path = pdi_files[0]
 
-    # Program PDI via vivado_lab (included in Vitis Embedded Kit).
-    # xsdb device_program is unreliable for Versal (ROM errors).
-    print("INFO: Programming Versal PDI via vivado_lab...")
     pdi_norm = os.path.normpath(pdi_path)
+
+    # Program the PDI via vivado_lab when it is available (Vitis 2025.1 ships
+    # it): xsdb device_program has been unreliable for Versal (ROM errors).
+    # Without vivado_lab (e.g. a Vitis 2026.1 install), fall back to xsdb.
+    import shutil as _shutil
+    if not _shutil.which("vivado_lab"):
+        print("INFO: vivado_lab not found, programming Versal PDI via xsdb...")
+        _connect_session(session)
+        session.targets('-s', filter=_build_filter('Versal*', jtagtarget))
+        # A running PLM rejects a boot PDI over SBI (PLM error 0x03020001,
+        # retried forever); power-on reset first, as vivado_lab does.
+        session.rst(type='por')
+        try:
+            session.device_program(file=pdi_norm)
+        except Exception as e:
+            print(f"ERROR: PDI programming failed: {e}")
+            sys.exit(1)
+        print("INFO: PDI programmed successfully. Waiting for PLM...")
+        time.sleep(5)
+
+        _init_ps_versal(session, cpu, jtagtarget)
+        _write_ps(session, cpu, binary, jtagtarget)
+        return
+
+    print("INFO: Programming Versal PDI via vivado_lab...")
     vivado_script = f'''
 open_hw_manager
 connect_hw_server -url TCP:localhost:3121
@@ -1356,14 +1506,14 @@ exit
     _connect_session(session)
     time.sleep(3)
 
-    # Initialize A72 and download ELF
-    _init_ps_versal(session, jtagtarget)
+    # Initialize the A72 or R5 and download ELF
+    _init_ps_versal(session, cpu, jtagtarget)
     _write_ps(session, cpu, binary, jtagtarget)
 
 
 def _upload_standard(session, hw_path, hw_file, cpu, binary,
                      fsbl_file, jtagtarget):
-    """Upload flow for Zynq-7000, ZynqMP, Cortex-R5, MicroBlaze."""
+    """Upload flow for Zynq-7000, ZynqMP (Cortex-A53), MicroBlaze."""
     _connect_session(session)
     time.sleep(3)
 
@@ -1426,6 +1576,7 @@ def main():
         print(f"Available: {', '.join(dispatch.keys())}")
         sys.exit(1)
 
+    _drop_wsl_windows_path()
     dispatch[function]()
 
 

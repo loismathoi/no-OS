@@ -3,7 +3,7 @@
  *   @brief  Implementation of max14001.h
  *   @author NAlteza (nathaniel.alteza@analog.com)
  *******************************************************************************
- * Copyright 2023(c) Analog Devices, Inc.
+ * Copyright (c) 2023-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
  ******************************************************************************/
@@ -225,7 +225,7 @@ int max14001_init(struct max14001_dev **device,
 int max14001_init_config(struct max14001_dev *dev);
 
 /** Enable write to registers. */
-int max14001_wen(struct max14001_dev *dev, bool write_enable);
+int max14001_wen(struct max14001_dev *dev, bool enable);
 
 /** Full reset, same effect as power on reset. */
 int max14001_full_reset(struct max14001_dev *dev);

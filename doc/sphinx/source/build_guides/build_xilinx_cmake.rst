@@ -11,21 +11,94 @@ Linux
 
 Prerequisites
 -------------
-Assuming the Vitis 2022.2 is installed at this path:
+Vitis 2025.1 or newer is required. Assuming Vitis 2026.1 is installed at this
+path:
 
 .. code-block::
 
     /path/to/xilinx
-    ├── DocNav
-    ├── Downloads
-    └── Vitis
-        └── 2022.2
+    └── 2026.1
+        └── Vitis
 
 Run:
 
 .. code-block:: bash
 
-    $ source /path/to/xilinx/Vitis/2022.2/settings64.sh
+    $ source /path/to/xilinx/2026.1/Vitis/settings64.sh
+
+Python
+^^^^^^
+
+The build utility (``tools/scripts/no_os_build.py``) needs Python 3.9 or newer
+with ``click`` in the Python that starts the build; CMake installs the rest of
+``tools/scripts/requirements.txt`` into its own ``.no_os_venv``. See
+:doc:`/tools/install`. If ``python`` resolves to an interpreter without
+``click`` after sourcing ``settings64.sh``, run the script with the Python you
+installed ``click`` into, or use the ``no-os`` command.
+
+.. _xilinx-host-libraries:
+
+Host libraries
+^^^^^^^^^^^^^^
+
+The Vitis tools depend on a few host libraries that the Vitis installer does
+not ship. The installer ends with a reminder to install them, and the build
+cannot read the ``.xsa`` hardware file without them. Starting with Vitis
+2026.1 this includes ``libncurses.so.5``, which current distributions no
+longer install by default.
+
+Run the script provided by Vitis once after installing it:
+
+.. code-block:: bash
+
+    $ sudo /path/to/xilinx/2026.1/Vitis/scripts/installLibs.sh
+
+Then check that the library is available:
+
+.. code-block:: bash
+
+    $ ldconfig -p | grep libncurses.so.5
+
+The script only supports the distributions on the Vitis support list, so the
+check above can still come back empty:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Distribution
+     - What ``installLibs.sh`` does
+   * - Ubuntu
+     - Installs the ``libncurses5`` and ``libtinfo5`` packages. On releases
+       that no longer provide these packages, ``apt-get`` reports an error
+       and the script continues without installing them.
+   * - RHEL, AlmaLinux, CentOS, Rocky Linux
+     - Installs ``ncurses-compat-libs``.
+   * - Kali, Debian and other distributions
+     - Nothing. The distribution is not recognized and no package is
+       installed.
+
+If the library is still missing, provide it from the ncurses 6 library that
+the distribution already installs. On Debian-based distributions (Kali,
+Debian, recent Ubuntu):
+
+.. code-block:: bash
+
+    $ sudo ln -s /usr/lib/x86_64-linux-gnu/libncurses.so.6 \
+          /usr/lib/x86_64-linux-gnu/libncurses.so.5
+    $ sudo ln -s /usr/lib/x86_64-linux-gnu/libtinfo.so.6 \
+          /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+
+Skip a line if that file already exists. The links only add the old library
+names; nothing that is already installed changes, and removing the two links
+undoes the step.
+
+When a host library is missing, configuring a project stops with an error
+that names it, for example:
+
+.. code-block:: text
+
+    Vitis needs the host library libncurses.so.5, which is not installed.
 
 Building a project
 ------------------
@@ -95,11 +168,28 @@ the ``JTAG_CABLE_ID`` and/or ``TARGET_CPU`` cache variables at configure time:
           -DHARDWARE=path/to/system_top.xsa \
           -DJTAG_CABLE_ID=<id> -DTARGET_CPU=<cpu>
 
-For interactive debugging, use the Vitis IDE.
+On parts with more than one processor in the ``.xsa`` (Versal, ZynqMP), pass
+``--target-cpu <cpu>`` to ``no_os_build.py build`` (for example
+``--target-cpu cortexr5`` for the RPU). It builds for that core and puts the
+output in ``build/<project>-<variant>-<board>-<cpu>``; on Versal, ``--flash``
+also loads it on that core. On ZynqMP the option is build-only for now:
+``--flash`` does not support the ZynqMP Cortex-R5 yet and stops with an error
+before touching the board. Without the option, the first processor in the
+``.xsa`` (the APU) is used. Selecting the APU explicitly (for example
+``--target-cpu cortexa72`` on Versal) builds the same image, only in a
+``-cortexa72`` build directory.
 
-.. tip::
-   For detailed Vitis IDE debugging instructions, see
-   :doc:`build_xilinx_vitis2025`.
+For interactive debugging, open the project in the Vitis IDE by adding
+``--open`` to the ``no_os_build.py build`` command. See
+:doc:`build_xilinx_vitis2025` for the steps.
+
+.. note::
+   Code navigation in the IDE (Go to Definition, error markers) relies on the
+   clangd language server. A full Vitis install bundles it; the embedded-only
+   install does not. In that case install ``clangd`` from your distribution:
+   ``no_os_build.py --open`` then starts the IDE with it. Without it the IDE
+   reports that the Clang Language Server crashed, and building and debugging
+   still work.
 
 Remote Host
 ^^^^^^^^^^^
@@ -148,6 +238,9 @@ Or alternatively, add the desired paths manually:
 .. code-block:: bash
 
     $ export PATH=/c/Xilinx/Vitis/2022.2/bin:/c/Xilinx/Vitis/2022.2/gnu/aarch64/nt/aarch64-none/bin/:$PATH
+
+The Python that starts the build needs ``click``, as on Linux (see
+:doc:`/tools/install`), for example ``py -m pip install click``.
 
 Building a project
 ------------------

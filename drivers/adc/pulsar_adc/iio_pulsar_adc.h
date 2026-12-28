@@ -3,7 +3,7 @@
  *   @brief  Header file for PULSAR_ADC IIO interface
  *   @author Axel Haslam (ahaslam@baylibre.com)
 ********************************************************************************
- * Copyright 2024(c) Analog Devices, Inc.
+ * Copyright (c) 2024-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -46,5 +46,5 @@ struct pulsar_adc_iio_init_param {
 int pulsar_adc_iio_init(struct pulsar_adc_iio_dev **dev,
 			struct pulsar_adc_iio_init_param *iio_init_param);
 /** Free memory allocated by iio_pulsar_adc_init(). */
-int pulsar_adc_iio_remove(struct pulsar_adc_iio_dev *dev);
+int pulsar_adc_iio_remove(struct pulsar_adc_iio_dev *iio_dev);
 #endif /* IIO_PULSAR_ADC_H_ */

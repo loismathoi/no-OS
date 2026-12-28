@@ -3,7 +3,7 @@
  *   @brief  RCD interface file.
  *   @author GMois (george.mois@analog.com), REtz (radu.etz@analog.com)
 ********************************************************************************
- * Copyright (c) 2023 Analog Devices, Inc.
+ * Copyright (c) 2023-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -20,7 +20,7 @@ int get_rcd_flag_state(void);
 void reset_rcd_flag_state(void);
 
 /*! Initialize RCD */
-int rcd_init(struct no_os_irq_ctrl_desc *desc,
+int rcd_init(struct no_os_irq_ctrl_desc *irq_desc,
 	     struct no_os_gpio_desc **rcm_test, struct no_os_gpio_desc **rcddc,
 	     struct no_os_gpio_desc **rcdac);
 

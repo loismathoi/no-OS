@@ -34,6 +34,16 @@
  *   ABORT     - abort after completion returns 0 and the channel still works.
  *   LIFECYCLE - deinit/re-init resets the singleton; a second init_chan on a
  *               live id reports -EBUSY and an out-of-range id reports -EINVAL.
+ *   DEINIT_OPEN - deinit with a channel still open releases it (heap use is
+ *               flat across cycles) and the controller can be brought back up.
+ *   MAX_CHANS - a config with more channels than the backend can report is
+ *               rejected with -EINVAL; one at the limit is accepted.
+ *   FIFO_ERR  - a FIFO error alone is dropped on a direct-mode channel but
+ *               reported with a transfer error or on a FIFO-mode channel.
+ *   CLOSE_RUNNING - closing a channel with a transfer in flight stops the
+ *               stream and drops a latched interrupt; it can be reopened.
+ *   BUSY      - a channel with a transfer in flight rejects config_xfer and
+ *               xfer_start with -EBUSY and takes a new transfer after abort.
  *   ASYNC     - IRQ-delivered completion via a registered callback (only on
  *               platforms whose backend has an IRQ completion path).
  *
@@ -62,6 +72,7 @@ int test_dma(void)
 
 #include "capi_alloc.h"
 #include "capi_dma.h"
+#include "capi_time.h"
 #include "common_data.h"
 
 #define DMA_MODULE	"DMA"
@@ -683,6 +694,385 @@ static int dma_lifecycle(void)
 	return 0;
 }
 
+#ifdef DMA_MAX_CHANS
+/**
+ * @brief The controller refuses more channels than it can report.
+ *
+ * A config with one channel more than DMA_MAX_CHANS must be rejected with
+ * -EINVAL and leave nothing behind, while a config at the limit is accepted.
+ */
+static int dma_max_chans(void)
+{
+	struct capi_dma_config cfg = dma_config;
+	struct capi_dma_handle *dma = NULL;
+	struct capi_dma_chan *chan = NULL;	/* unused; keeps CLEANUP uniform */
+	struct capi_dma_chan *chan_dup = NULL;	/* unused; keeps CLEANUP uniform */
+	uint8_t *src = NULL;			/* unused; keeps CLEANUP uniform */
+	uint8_t *dst = NULL;			/* unused; keeps CLEANUP uniform */
+	int ret;
+
+	TEST_SECTION("MAX_CHANS");
+
+	DMA_PLATFORM_INIT();
+
+	cfg.num_chans = DMA_MAX_CHANS + 1U;
+	ret = capi_dma_init(&dma, &cfg);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, -EINVAL, "OVER_LIMIT_EINVAL");
+	TEST_ASSERT_OR_CLEANUP(dma == NULL, "OVER_LIMIT_NO_HANDLE");
+
+	cfg.num_chans = DMA_MAX_CHANS;
+	ret = capi_dma_init(&dma, &cfg);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "AT_LIMIT");
+
+	CLEANUP;
+	return 0;
+}
+#endif /* DMA_MAX_CHANS */
+
+#if DMA_HAS_ERR_INJECT
+/**
+ * @brief Error callback for the FIFO_ERR case: counts invocations.
+ * @param event - Error code from the backend (unused here).
+ * @param ctx   - Points at the test's volatile invocation counter.
+ */
+static void dma_err_cb(uint32_t event, void *ctx)
+{
+	(void)event;
+
+	if (ctx)
+		(*(volatile uint32_t *)ctx)++;
+}
+
+/**
+ * @brief A FIFO error alone is not a failure unless the FIFO is in use.
+ *
+ * Enabling a stream can raise a FIFO error even in direct mode, where the
+ * FIFO is unused. Reported through the error path as the hardware would:
+ *  - a FIFO error on a direct-mode channel is dropped, cleared from the
+ *    handle, and leaves the transfer armed rather than completed;
+ *  - the same error together with a transfer error is still reported;
+ *  - a FIFO error on a channel that uses the FIFO is still reported;
+ *  - the channel keeps working afterwards.
+ */
+static int dma_fifo_err(void)
+{
+	DMA_XFER_EXTRA_TYPE fifo_extra = DMA_FIFO_XFER_EXTRA_INIT;
+	struct capi_dma_handle *dma = NULL;
+	struct capi_dma_chan *chan = NULL;
+	struct capi_dma_chan *chan_dup = NULL;	/* unused; keeps CLEANUP uniform */
+	uint8_t *src = NULL;
+	uint8_t *dst = NULL;
+	volatile uint32_t err_count = 0U;
+	struct capi_dma_transfer xfer;
+	int ret;
+
+	TEST_SECTION("FIFO_ERR");
+
+	DMA_PLATFORM_INIT();
+
+	ret = capi_dma_init(&dma, &dma_config);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT");
+	ret = capi_dma_init_chan(dma, &chan, DMA_CHAN_ID);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT_CHAN");
+	ret = capi_dma_register_error_callback(chan, dma_err_cb,
+					       (void *)&err_count);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "REGISTER_ERR_CB");
+
+	src = (uint8_t *)capi_calloc(1, DMA_XFER_SIZE);
+	TEST_ASSERT_OR_CLEANUP(src != NULL, "ALLOC_SRC");
+	dst = (uint8_t *)capi_calloc(1, DMA_XFER_SIZE);
+	TEST_ASSERT_OR_CLEANUP(dst != NULL, "ALLOC_DST");
+	for (uint32_t i = 0U; i < DMA_XFER_SIZE; i++)
+		src[i] = (uint8_t)(i + 1U);
+
+	/* Direct mode (the default extra): a lone FIFO error is dropped. */
+	xfer = dma_make_xfer(src, dst, DMA_XFER_SIZE);
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "CONFIG_DIRECT");
+
+	ret = (int)DMA_INJECT_ERROR(chan, DMA_ERR_FIFO);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "FE_CLEARED");
+	TEST_ASSERT_EQ_OR_CLEANUP((int)err_count, 0, "FE_NOT_REPORTED");
+	TEST_ASSERT_OR_CLEANUP(!capi_dma_chan_is_completed(chan),
+			       "FE_NOT_COMPLETED");
+
+	/* With a transfer error alongside, it is a real failure. */
+	(void)DMA_INJECT_ERROR(chan, DMA_ERR_FIFO | DMA_ERR_TRANSFER);
+	TEST_ASSERT_EQ_OR_CLEANUP((int)err_count, 1, "FE_TE_REPORTED");
+	TEST_ASSERT_OR_CLEANUP(capi_dma_chan_is_completed(chan),
+			       "FE_TE_COMPLETED");
+
+	/* FIFO in use: a FIFO error is real. */
+	err_count = 0U;
+	xfer = dma_make_xfer(src, dst, DMA_XFER_SIZE);
+	xfer.extra = &fifo_extra;
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "CONFIG_FIFO");
+	(void)DMA_INJECT_ERROR(chan, DMA_ERR_FIFO);
+	TEST_ASSERT_EQ_OR_CLEANUP((int)err_count, 1, "FIFO_FE_REPORTED");
+
+	/* The channel still moves data. */
+	memset(dst, 0, DMA_XFER_SIZE);
+	xfer = dma_make_xfer(src, dst, DMA_XFER_SIZE);
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "RECONFIG");
+	ret = capi_dma_xfer_start(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "XFER_START");
+	TEST_WAIT_UNTIL(capi_dma_chan_is_completed(chan), 1000000U, 100U);
+	TEST_ASSERT_OR_CLEANUP(capi_dma_chan_is_completed(chan),
+			       "XFER_COMPLETED");
+	TEST_ASSERT_EQ_OR_CLEANUP(memcmp(src, dst, DMA_XFER_SIZE), 0,
+				  "DATA_MATCH");
+
+	CLEANUP;
+	return 0;
+}
+#endif /* DMA_HAS_ERR_INJECT */
+
+#if DMA_HAS_STALL_CHAN
+/**
+ * @brief Closing a channel with a transfer in flight stops it cleanly.
+ *
+ * Starts a transfer that never gets a request from its peripheral, so the
+ * stream stays enabled, with the channel's interrupt line masked and an
+ * interrupt latched in the NVIC. Closing the channel must stop the stream and
+ * drop the latched interrupt, so nothing is left that could call into the
+ * freed channel. The channel can then be opened again.
+ */
+static int dma_close_running(void)
+{
+	DMA_XFER_EXTRA_TYPE stall_extra = DMA_STALL_XFER_EXTRA_INIT;
+	struct capi_dma_handle *dma = NULL;
+	struct capi_dma_chan *chan = NULL;
+	struct capi_dma_chan *chan_dup = NULL;	/* unused; keeps CLEANUP uniform */
+	uint8_t *src = NULL;			/* unused; keeps CLEANUP uniform */
+	uint8_t *dst = NULL;
+	struct capi_dma_transfer xfer = { 0 };
+	int ret;
+
+	TEST_SECTION("CLOSE_RUNNING");
+
+	DMA_PLATFORM_INIT();
+	DMA_STALL_IRQ_DISABLE();
+
+	ret = capi_dma_init(&dma, &dma_config);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT");
+	ret = capi_dma_init_chan(dma, &chan, DMA_STALL_CHAN_ID);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT_CHAN");
+
+	dst = (uint8_t *)capi_calloc(1, DMA_XFER_SIZE);
+	TEST_ASSERT_OR_CLEANUP(dst != NULL, "ALLOC_DST");
+
+	xfer.src = DMA_STALL_SRC;
+	xfer.dst = (capi_dma_glbl_addr_t)dst;
+	xfer.length = DMA_XFER_SIZE;
+	xfer.xfer_type = CAPI_DMA_DEV_TO_MEM;
+	xfer.src_inc = CAPI_DMA_NO_INCREMENT;
+	xfer.dst_inc = CAPI_DMA_BYTE_INCREMENT;
+	xfer.src_size = CAPI_DMA_XFER_SIZE_1_BYTE;
+	xfer.dst_size = CAPI_DMA_XFER_SIZE_1_BYTE;
+	xfer.extra = &stall_extra;
+
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "CONFIG_XFER");
+	ret = capi_dma_xfer_start(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "XFER_START");
+
+	/* Precondition: in flight, and an interrupt waiting in the NVIC. */
+	TEST_ASSERT_OR_CLEANUP(DMA_STALL_STREAM_ENABLED(), "IN_FLIGHT");
+	DMA_STALL_IRQ_SET_PENDING();
+	TEST_ASSERT_OR_CLEANUP(DMA_STALL_IRQ_IS_PENDING(), "IRQ_LATCHED");
+
+	ret = capi_dma_deinit_chan(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "DEINIT_CHAN");
+	chan = NULL;
+
+	TEST_ASSERT_OR_CLEANUP(!DMA_STALL_STREAM_ENABLED(), "STREAM_STOPPED");
+	TEST_ASSERT_OR_CLEANUP(!DMA_STALL_IRQ_IS_PENDING(), "IRQ_DROPPED");
+
+	ret = capi_dma_init_chan(dma, &chan, DMA_STALL_CHAN_ID);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "REOPEN");
+
+	CLEANUP;
+	return 0;
+}
+#endif /* DMA_HAS_STALL_CHAN */
+
+#if DMA_HAS_BUSY_CHAN
+/**
+ * @brief A channel with a transfer in flight refuses to be reprogrammed.
+ *
+ * Uses an interrupt-driven channel with its interrupt line masked: the copy
+ * itself finishes, but the driver is never told, so the channel stays busy
+ * until it is aborted. While busy, config_xfer and xfer_start must return
+ * -EBUSY instead of re-initializing the stream, and after an abort the
+ * channel must accept a new transfer.
+ */
+static int dma_busy(void)
+{
+	DMA_XFER_EXTRA_TYPE irq_extra = DMA_IRQ_XFER_EXTRA_INIT;
+	struct capi_dma_handle *dma = NULL;
+	struct capi_dma_chan *chan = NULL;
+	struct capi_dma_chan *chan_dup = NULL;	/* unused; keeps CLEANUP uniform */
+	uint8_t *src = NULL;
+	uint8_t *dst = NULL;
+	struct capi_dma_transfer xfer;
+	int ret;
+
+	TEST_SECTION("BUSY");
+
+	DMA_PLATFORM_INIT();
+	DMA_IRQ_MASK();
+
+	ret = capi_dma_init(&dma, &dma_config);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT");
+
+	ret = capi_dma_init_chan(dma, &chan, DMA_IRQ_CHAN_ID);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT_CHAN");
+
+	src = (uint8_t *)capi_calloc(1, DMA_XFER_SIZE);
+	TEST_ASSERT_OR_CLEANUP(src != NULL, "ALLOC_SRC");
+	dst = (uint8_t *)capi_calloc(1, DMA_XFER_SIZE);
+	TEST_ASSERT_OR_CLEANUP(dst != NULL, "ALLOC_DST");
+	for (uint32_t i = 0U; i < DMA_XFER_SIZE; i++)
+		src[i] = (uint8_t)(i + 1U);
+
+	xfer = dma_make_xfer(src, dst, DMA_XFER_SIZE);
+	xfer.extra = &irq_extra;
+
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "CONFIG_XFER");
+	ret = capi_dma_xfer_start(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "XFER_START");
+
+	/* The copy is done, but nothing reported it: still in flight. */
+	capi_wait_ms(1);
+	TEST_ASSERT_EQ_OR_CLEANUP(memcmp(src, dst, DMA_XFER_SIZE), 0,
+				  "DATA_MATCH");
+	TEST_ASSERT_OR_CLEANUP(!capi_dma_chan_is_completed(chan), "IN_FLIGHT");
+
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, -EBUSY, "CONFIG_BUSY");
+	ret = capi_dma_xfer_start(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, -EBUSY, "START_BUSY");
+	TEST_ASSERT_OR_CLEANUP(!capi_dma_chan_is_completed(chan),
+			       "STILL_IN_FLIGHT");
+
+	/* Aborting frees the channel for the next transfer. */
+	ret = capi_dma_xfer_abort(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "ABORT");
+	TEST_ASSERT_OR_CLEANUP(capi_dma_chan_is_completed(chan), "ABORT_DONE");
+
+	memset(dst, 0, DMA_XFER_SIZE);
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "RECONFIG");
+	ret = capi_dma_xfer_start(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "RESTART");
+	capi_wait_ms(1);
+	TEST_ASSERT_EQ_OR_CLEANUP(memcmp(src, dst, DMA_XFER_SIZE), 0,
+				  "RESTART_MATCH");
+	(void)capi_dma_xfer_abort(chan);
+
+	CLEANUP;
+	return 0;
+}
+#endif /* DMA_HAS_BUSY_CHAN */
+
+/**
+ * @brief Tear the controller down with a channel still open.
+ *
+ * deinit() has to release every channel that is still open, and the channel
+ * array, whoever owns the handle. Each cycle opens the controller and a
+ * channel, then deinits without closing the channel first; the heap in use
+ * after the cycles must match the heap after a warm-up cycle, and the
+ * controller must still be usable afterwards. Run once with a handle the
+ * backend allocates and, where the platform provides one, once with a
+ * caller-owned handle.
+ */
+#define DMA_DEINIT_CYCLES	4U
+
+static int dma_deinit_open(void)
+{
+	struct capi_dma_handle *dma = NULL;
+	struct capi_dma_chan *chan = NULL;
+	struct capi_dma_chan *chan_dup = NULL;	/* unused; keeps CLEANUP uniform */
+	uint8_t *src = NULL;
+	uint8_t *dst = NULL;
+	int ret;
+
+	TEST_SECTION("DEINIT_OPEN");
+
+	DMA_PLATFORM_INIT();
+
+	for (uint32_t pass = 0U; pass < 2U; pass++) {
+#ifdef DMA_USER_HANDLE_INIT
+		bool user_handle = pass == 1U;
+#else
+		bool user_handle = false;
+
+		if (pass == 1U)
+			break;
+#endif
+		uint32_t heap_before = 0U;
+
+		/* The first cycle warms up one-time allocations. */
+		for (uint32_t cycle = 0U; cycle <= DMA_DEINIT_CYCLES; cycle++) {
+#ifdef DMA_HEAP_USED
+			if (cycle == 1U)
+				heap_before = DMA_HEAP_USED();
+#endif
+#ifdef DMA_USER_HANDLE_INIT
+			dma = user_handle ? DMA_USER_HANDLE_INIT() : NULL;
+#else
+			dma = NULL;
+#endif
+			ret = capi_dma_init(&dma, &dma_config);
+			TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT");
+
+			ret = capi_dma_init_chan(dma, &chan, DMA_CHAN_ID);
+			TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "INIT_CHAN");
+
+			/* Channel deliberately left open. */
+			ret = capi_dma_deinit(dma);
+			TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "DEINIT");
+			dma = NULL;
+			chan = NULL;
+		}
+		(void)user_handle;
+
+#ifdef DMA_HEAP_USED
+		TEST_ASSERT_OR_CLEANUP(DMA_HEAP_USED() == heap_before,
+				       user_handle ? "NO_LEAK_USER_HANDLE" : "NO_LEAK");
+#endif
+	}
+
+	/* The controller must still come back up and move data. */
+	ret = capi_dma_init(&dma, &dma_config);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "REINIT");
+	ret = capi_dma_init_chan(dma, &chan, DMA_CHAN_ID);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "REINIT_CHAN");
+
+	src = (uint8_t *)capi_calloc(1, DMA_XFER_SIZE);
+	TEST_ASSERT_OR_CLEANUP(src != NULL, "ALLOC_SRC");
+	dst = (uint8_t *)capi_calloc(1, DMA_XFER_SIZE);
+	TEST_ASSERT_OR_CLEANUP(dst != NULL, "ALLOC_DST");
+	for (uint32_t i = 0U; i < DMA_XFER_SIZE; i++)
+		src[i] = (uint8_t)(i + 1U);
+
+	struct capi_dma_transfer xfer = dma_make_xfer(src, dst, DMA_XFER_SIZE);
+
+	ret = capi_dma_config_xfer(chan, &xfer);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "CONFIG_XFER");
+	ret = capi_dma_xfer_start(chan);
+	TEST_ASSERT_EQ_OR_CLEANUP(ret, 0, "XFER_START");
+	TEST_WAIT_UNTIL(capi_dma_chan_is_completed(chan), 1000000U, 100U);
+	TEST_ASSERT_OR_CLEANUP(capi_dma_chan_is_completed(chan), "XFER_COMPLETED");
+	TEST_ASSERT_EQ_OR_CLEANUP(memcmp(src, dst, DMA_XFER_SIZE), 0, "DATA_MATCH");
+
+	CLEANUP;
+	return 0;
+}
+
 /**
  * @brief Completion callback for the ASYNC case: counts invocations.
  * @param event - Completion event code from the backend (unused here).
@@ -766,6 +1156,19 @@ static const struct test_case dma_subtests[] = {
 	{ "REUSE",     dma_reuse,     false },
 	{ "ABORT",     dma_abort,     false },
 	{ "LIFECYCLE", dma_lifecycle, false },
+	{ "DEINIT_OPEN", dma_deinit_open, false },
+#ifdef DMA_MAX_CHANS
+	{ "MAX_CHANS", dma_max_chans, false },
+#endif
+#if DMA_HAS_ERR_INJECT
+	{ "FIFO_ERR",  dma_fifo_err,  false },
+#endif
+#if DMA_HAS_STALL_CHAN
+	{ "CLOSE_RUNNING", dma_close_running, false },
+#endif
+#if DMA_HAS_BUSY_CHAN
+	{ "BUSY",      dma_busy,      false },
+#endif
 	{ "ASYNC",     dma_async,     !DMA_HAS_IRQ },
 };
 

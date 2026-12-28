@@ -3,7 +3,7 @@
  *   @brief  Source file for the LT8722 IIO Driver
  *   @author Ramon Cristopher Calam (ramoncristopher.calam@analog.com)
 ********************************************************************************
- * Copyright 2024(c) Analog Devices, Inc.
+ * Copyright (c) 2024-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -1865,7 +1865,6 @@ int lt8722_iio_remove(struct lt8722_iio_dev *desc)
 	if (!desc)
 		return -ENODEV;
 
-	no_os_free(desc->iio_dev->channels);
 	lt8722_remove(desc->lt8722_dev);
 	no_os_free(desc);
 

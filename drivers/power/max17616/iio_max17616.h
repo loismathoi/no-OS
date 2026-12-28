@@ -3,7 +3,7 @@
 *   @brief  Header file of the MAX17616 IIO Driver
 *   @author Carlos Jones (carlosjr.jones@analog.com)
 ********************************************************************************
-* Copyright 2025(c) Analog Devices, Inc.
+* Copyright (c) 2025-2026 Analog Devices, Inc.
 *
 * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -34,6 +34,6 @@ int max17616_iio_init(struct max17616_iio_desc **iio_desc,
 		      struct max17616_iio_desc_init_param *init_param);
 
 /** Free resources allocated by the initialization function. */
-int max17616_iio_remove(struct max17616_iio_desc *desc);
+int max17616_iio_remove(struct max17616_iio_desc *iio_desc);
 
 #endif /* IIO_MAX17616_H_ */

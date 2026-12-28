@@ -3,7 +3,7 @@
  *   @brief  Source file for the LT7170 IIO Driver
  *   @author Cherrence Sarip (cherrence.sarip@analog.com)
 ********************************************************************************
- * Copyright 2024(c) Analog Devices, Inc.
+ * Copyright (c) 2024-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -268,24 +268,25 @@ static int lt7170_iio_read_raw(void *dev, char *buf, uint32_t len,
 	struct lt7170_iio_desc *iio_lt7170 = dev;
 	struct lt7170_dev *lt7170 = iio_lt7170->lt7170_dev;
 	int ret;
-	uint16_t value;
+	uint16_t word;
+	int32_t value;
 
 	switch (channel->address) {
 	case LT7170_IIO_VIN_CHAN:
-		ret = lt7170_read_word(lt7170, LT7170_READ_VIN, &value);
+		ret = lt7170_read_word(lt7170, LT7170_READ_VIN, &word);
 		break;
 	case LT7170_IIO_VOUT_CHAN:
-		ret = lt7170_read_word(lt7170, LT7170_READ_VOUT, &value);
+		ret = lt7170_read_word(lt7170, LT7170_READ_VOUT, &word);
 		break;
 	case LT7170_IIO_IOUT_CHAN:
-		ret = lt7170_read_word(lt7170, LT7170_READ_IOUT, &value);
+		ret = lt7170_read_word(lt7170, LT7170_READ_IOUT, &word);
 		break;
 	case LT7170_IIO_TEMP_CHAN:
 		ret = lt7170_read_word(lt7170, LT7170_READ_TEMPERATURE_1,
-				       &value);
+				       &word);
 		break;
 	case LT7170_IIO_VCC_CHAN:
-		ret = lt7170_read_word(lt7170, LT7170_MFR_READ_EXTVCC, &value);
+		ret = lt7170_read_word(lt7170, LT7170_MFR_READ_EXTVCC, &word);
 		break;
 	default:
 		return -EINVAL;
@@ -294,7 +295,9 @@ static int lt7170_iio_read_raw(void *dev, char *buf, uint32_t len,
 	if (ret)
 		return ret;
 
-	return iio_format_value(buf, len, IIO_VAL_INT, 1, (int32_t *)&value);
+	value = word;
+
+	return iio_format_value(buf, len, IIO_VAL_INT, 1, &value);
 }
 
 /**
@@ -440,6 +443,7 @@ static int lt7170_iio_write_enable(void *dev, char *buf, uint32_t len,
 {
 	struct lt7170_iio_desc *iio_lt7170 = dev;
 	struct lt7170_dev *lt7170 = iio_lt7170->lt7170_dev;
+	int ret;
 	uint32_t i;
 
 	for (i = 0; i < NO_OS_ARRAY_SIZE(lt7170_enable_avail); i++)
@@ -451,15 +455,22 @@ static int lt7170_iio_write_enable(void *dev, char *buf, uint32_t len,
 
 	switch (priv) {
 	case LT7170_IIO_OUTPUT_ENABLE:
-		return lt7170_set_channel_state(lt7170, (bool)i);
+		ret = lt7170_set_channel_state(lt7170, (bool)i);
+		break;
 	case LT7170_IIO_PULSE_ENABLE:
-		return lt7170_pwm_mode(lt7170,
-				       (enum lt7170_pwm_mode)i);
+		ret = lt7170_pwm_mode(lt7170, (enum lt7170_pwm_mode)i);
+		break;
 	case LT7170_IIO_SYNC_ENABLE:
-		return lt7170_sync_config(lt7170, !i, i);
+		ret = lt7170_sync_config(lt7170, !i, i);
+		break;
 	default:
 		return -EINVAL;
 	}
+
+	if (ret)
+		return ret;
+
+	return len;
 }
 
 /**
@@ -514,13 +525,18 @@ static int lt7170_iio_write_vout(void *dev, char *buf, uint32_t len,
 	struct lt7170_iio_desc *iio_lt7170 = dev;
 	struct lt7170_dev *lt7170 = iio_lt7170->lt7170_dev;
 	int val1, val2;
+	int ret;
 
 	iio_parse_value(buf, IIO_VAL_INT_PLUS_MICRO, (int32_t *)&val1,
 			(int32_t *)&val2);
 
 	val1 = val1 * (int)MILLI + val2 / (int)MILLI;
 
-	return lt7170_write_word_data(lt7170, priv, val1);
+	ret = lt7170_write_word_data(lt7170, priv, val1);
+	if (ret)
+		return ret;
+
+	return len;
 }
 
 /**
@@ -586,6 +602,7 @@ static int lt7170_iio_write_pwm(void *dev, char *buf, uint32_t len,
 	struct lt7170_dev *lt7170 = iio_lt7170->lt7170_dev;
 	int val1, val2;
 	bool negative;
+	int ret;
 
 	iio_parse_value(buf, IIO_VAL_INT_PLUS_MICRO, (int32_t *)&val1,
 			(int32_t *)&val2);
@@ -603,12 +620,19 @@ static int lt7170_iio_write_pwm(void *dev, char *buf, uint32_t len,
 
 	switch (priv) {
 	case LT7170_IIO_PWM_FREQUENCY:
-		return lt7170_switch_freq(lt7170, val1);
+		ret = lt7170_switch_freq(lt7170, val1);
+		break;
 	case LT7170_IIO_PWM_PHASE:
-		return lt7170_pwm_phase(lt7170, val1);
+		ret = lt7170_pwm_phase(lt7170, val1);
+		break;
 	default:
 		return -EINVAL;
 	}
+
+	if (ret)
+		return ret;
+
+	return len;
 }
 
 /**
@@ -664,6 +688,7 @@ static int lt7170_iio_write_limits(void *dev, char *buf, uint32_t len,
 	struct lt7170_dev *lt7170 = iio_lt7170->lt7170_dev;
 	int val1, val2;
 	bool negative;
+	int ret;
 
 	iio_parse_value(buf, IIO_VAL_INT_PLUS_MICRO, (int32_t *)&val1,
 			(int32_t *)&val2);
@@ -679,8 +704,11 @@ static int lt7170_iio_write_limits(void *dev, char *buf, uint32_t len,
 	if (negative)
 		val1 = -val1;
 
-	return lt7170_set_limit(lt7170,
-				(enum lt7170_limit_type)priv, val1);
+	ret = lt7170_set_limit(lt7170, (enum lt7170_limit_type)priv, val1);
+	if (ret)
+		return ret;
+
+	return len;
 }
 
 /**
@@ -771,7 +799,6 @@ int lt7170_iio_remove(struct lt7170_iio_desc *iio_desc)
 	if (!iio_desc)
 		return -ENODEV;
 
-	no_os_free(iio_desc->iio_dev->channels);
 	lt7170_remove(iio_desc->lt7170_dev);
 	no_os_free(iio_desc);
 

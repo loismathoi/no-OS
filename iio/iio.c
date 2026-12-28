@@ -5,7 +5,7 @@
  *   @author Mihail Chindris (mihail.chindris@analog.com)
  *   @author Vilmos-Csaba Jozsa (vilmoscsaba.jozsa@analog.com)
 ********************************************************************************
- * Copyright 2019-2026(c) Analog Devices, Inc.
+ * Copyright (c) 2019-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -447,6 +447,9 @@ static int iio_rd_wr_attribute(struct attr_fun_params *params,
 			       bool is_write)
 {
 	int16_t i = 0;
+
+	if (!attributes)
+		return -ENOENT;
 
 	/* Search attribute */
 	while (attributes[i].name) {
@@ -1103,7 +1106,7 @@ static void iio_process_async_triggers(struct iio_desc *desc)
 
 		if (dev->dev_descriptor->trigger_handler) {
 			dev->dev_descriptor->trigger_handler(&dev->dev_data);
-			desc->trigs[i].triggered = 0;
+			desc->trigs[dev->trig_idx].triggered = 0;
 		}
 	}
 }

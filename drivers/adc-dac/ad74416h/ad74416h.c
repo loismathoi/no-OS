@@ -3,7 +3,7 @@
  *   @brief  Source file of AD74416H Driver.
  *   @author Antoniu Miclaus (antoniu.miclaus@analog.com)
 ********************************************************************************
- * Copyright 2023(c) Analog Devices, Inc.
+ * Copyright (c) 2023-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -28,9 +28,17 @@ static const unsigned int ad74416h_debounce_map[AD74416H_DIN_DEBOUNCE_LEN] = {
 	10000, 13000, 18000, 24000, 32000, 42000, 56000, 75000,
 };
 
-/** The ADC conversion rates */
-static const uint32_t conv_rate_ad74416h[] = {
-	10, 20, 1200, 4800, 9600, 19200, 200,
+/** The ADC sampling rates in SPS, indexed by the CONV_RATE register value */
+static const uint16_t conv_rate_sps[] = {
+	[AD74416H_10SPS_50_60HZ_HART_REJECTION] = 10,
+	[AD74416H_20SPS_50_60HZ_REJECTION] = 20,
+	[AD74416H_20SPS_50_60HZ_HART_REJECTION] = 20,
+	[AD74416H_200SPS_HART_REJECTION] = 200,
+	[AD74416H_200SPS_SIGN_HART_REJECTION] = 200,
+	[AD74416H_1K2SPS] = 1200,
+	[AD74416H_1K2SPS_HART_REJECTION] = 1200,
+	[AD74416H_4K8SPS] = 4800,
+	[AD74416H_9K6SPS] = 9600,
 };
 
 /**
@@ -74,7 +82,8 @@ int ad74416h_dac_voltage_to_code(struct ad74416h_desc *desc, int32_t mvolts,
 		return -EINVAL;
 	}
 
-	*code = (mvolts + offset) * NO_OS_BIT(res) / range;
+	*code = no_os_min_t(uint32_t, (mvolts + offset) * NO_OS_BIT(res) / range,
+			    NO_OS_BIT(res) - 1);
 
 	return 0;
 }
@@ -104,7 +113,9 @@ int ad74416h_dac_current_to_code(struct ad74416h_desc *desc, uint32_t uamps,
 
 	if (uamps > AD74416H_DAC_CURRENT_RANGE)
 		return -EINVAL;
-	*code = uamps * NO_OS_BIT(res) / AD74416H_DAC_CURRENT_RANGE;
+	*code = no_os_min_t(uint32_t,
+			    uamps * NO_OS_BIT(res) / AD74416H_DAC_CURRENT_RANGE,
+			    NO_OS_BIT(res) - 1);
 	return 0;
 }
 
@@ -486,10 +497,10 @@ int ad74416h_get_adc_single(struct ad74416h_desc *desc, uint32_t ch,
 	if (ret)
 		return ret;
 
-	if (rate >= NO_OS_ARRAY_SIZE(conv_rate_ad74416h))
+	if (rate >= NO_OS_ARRAY_SIZE(conv_rate_sps) || !conv_rate_sps[rate])
 		return -EINVAL;
 
-	delay = AD74116H_CONV_TIME_US / conv_rate_ad74416h[rate];
+	delay = AD74116H_CONV_TIME_US / conv_rate_sps[rate];
 
 	no_os_udelay(delay * nb_active_channels);
 
@@ -524,6 +535,19 @@ int ad74416h_get_temp(struct ad74416h_desc *desc, uint32_t ch, uint16_t *temp)
 		AD74416H_TEMP_SCALE;
 
 	return 0;
+}
+
+/**
+ * @brief Get the channel initialization time of an operation mode.
+ * @param ch_func - The operation mode.
+ * @return The time in microseconds.
+ */
+static uint32_t ad74416h_ch_func_delay_us(enum ad74416h_op_mode ch_func)
+{
+	if (ch_func == AD74416H_CURRENT_OUT_HART)
+		return AD74416H_CH_FUNC_HART_DELAY_US;
+
+	return AD74416H_CH_FUNC_DELAY_US;
 }
 
 /**
@@ -566,7 +590,7 @@ int ad74416h_set_channel_function(struct ad74416h_desc *desc,
 		return ret;
 
 	/* Datasheet delay required before transition to new desired mode */
-	no_os_udelay(200);
+	no_os_udelay(AD74416H_CH_FUNC_DELAY_US);
 
 	ret = ad74416h_reg_update(desc, AD74416H_CH_FUNC_SETUP(ch),
 				  AD74416H_CH_FUNC_SETUP_MSK, ch_func);
@@ -576,7 +600,7 @@ int ad74416h_set_channel_function(struct ad74416h_desc *desc,
 	desc->channel_configs[ch].function = ch_func;
 
 	/* Datasheet delay required before updating the new DAC code */
-	no_os_udelay(200);
+	no_os_udelay(ad74416h_ch_func_delay_us(ch_func));
 
 	return 0;
 }

@@ -46,8 +46,10 @@ function(add_xilinx_flash_target TARGET_NAME)
     extract_xsa_members("${HARDWARE}" "${_hw_path}")
 
     # Optional JTAG selectors (empty by default, like the legacy defaults).
+    # TARGET_CPU defaults to the core the image was built for (XILINX_CPU),
+    # so one --target-cpu selects both the build and the flash target.
     if(NOT DEFINED TARGET_CPU)
-        set(TARGET_CPU "")
+        set(TARGET_CPU "${XILINX_CPU}")
     endif()
     if(NOT DEFINED JTAG_CABLE_ID)
         set(JTAG_CABLE_ID "")
@@ -66,9 +68,11 @@ function(add_xilinx_flash_target TARGET_NAME)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HARDWARE}" "${_hw_path}/${_xsa_file}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_arch_stage}" "${_hw_path}/arch.txt")
 
-    # FSBL is required for cortexa53 (ZynqMP) and cortexr5; other arches skip it.
+    # FSBL is required for cortexa53 (ZynqMP) and the ZynqMP cortexr5; other
+    # arches skip it. On Versal (psv_*) the PDI boots the device instead.
     set(_fsbl_cmd "")
-    if("${XILINX_ARCH}" MATCHES "cortexa53" OR "${XILINX_ARCH}" MATCHES "cortexr5")
+    if("${XILINX_ARCH}" MATCHES "cortexa53" OR
+       ("${XILINX_ARCH}" MATCHES "cortexr5" AND NOT "${XILINX_ARCH}" MATCHES "psv_"))
         set(_fsbl_cmd
             COMMAND ${VITIS_EXECUTABLE} -s "${_util_py}" create_fsbl
                     "${_run_dir}" "${_hw_path}" "${_xsa_file}"

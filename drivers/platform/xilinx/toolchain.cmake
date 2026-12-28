@@ -31,6 +31,15 @@ endif()
 set(HARDWARE "${HARDWARE}" CACHE FILEPATH "Path to the board .xsa")
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES HARDWARE XILINX_ARCH)
 
+# Optional: which processor to target in a multi-core XSA (e.g. the Versal RPU
+# Cortex-R5 vs the APU Cortex-A72). Empty = first processor in the XSA (the APU
+# on Versal), preserving existing behaviour. Passed to get_arch as a cell-name
+# substring filter (see tools/scripts/platform/xilinx/util.py _get_processor);
+# a name that matches no processor stops the configure step.
+set(XILINX_CPU "" CACHE STRING
+    "Processor cell to target in the XSA, e.g. cortexr5 (empty = first/APU)")
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES XILINX_CPU)
+
 if(NOT DEFINED HARDWARE OR "${HARDWARE}" STREQUAL "")
     message(FATAL_ERROR
         "HARDWARE is not set. Point it at the board .xsa file "
@@ -48,6 +57,11 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE "STATIC_LIBRARY")
 
 # --- Determine the processor architecture from the XSA (once, cached) ---------
 # get_arch writes arch.txt (e.g. "ps7_cortexa9_0") next to the XSA copy.
+# Re-detect when XILINX_CPU changes so a reused build dir never keeps the
+# arch of a previously selected core.
+if(DEFINED XILINX_ARCH AND NOT "${_XILINX_ARCH_CPU}" STREQUAL "${XILINX_CPU}")
+    unset(XILINX_ARCH CACHE)
+endif()
 if(NOT DEFINED XILINX_ARCH)
     get_filename_component(_xsa_dir "${HARDWARE}" DIRECTORY)
     get_filename_component(_xsa_file "${HARDWARE}" NAME)
@@ -63,15 +77,19 @@ if(NOT DEFINED XILINX_ARCH)
     execute_process(
         COMMAND ${VITIS_EXECUTABLE} -s
                 "${CMAKE_CURRENT_LIST_DIR}/../../../tools/scripts/platform/xilinx/util.py"
-                get_arch "${_arch_work}" "${_arch_work}" "${_xsa_file}"
+                get_arch "${_arch_work}" "${_arch_work}" "${_xsa_file}" "" "${XILINX_CPU}"
         RESULT_VARIABLE _arch_rc
+        ERROR_VARIABLE _arch_err
         OUTPUT_QUIET)
     if(NOT _arch_rc EQUAL 0)
-        message(FATAL_ERROR "vitis get_arch failed on ${HARDWARE} (rc=${_arch_rc})")
+        include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/xilinx/xilinx_vitis_error.cmake")
+        xilinx_vitis_fatal("Reading the CPU architecture from ${HARDWARE}"
+                           "${_arch_rc}" "${_arch_err}")
     endif()
     file(READ "${_arch_work}/arch.txt" _arch_raw)
     string(STRIP "${_arch_raw}" XILINX_ARCH)
     set(XILINX_ARCH "${XILINX_ARCH}" CACHE INTERNAL "Xilinx processor arch from XSA")
+    set(_XILINX_ARCH_CPU "${XILINX_CPU}" CACHE INTERNAL "XILINX_CPU used for XILINX_ARCH")
 endif()
 message(STATUS "Xilinx arch (from XSA): ${XILINX_ARCH}")
 

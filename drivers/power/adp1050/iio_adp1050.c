@@ -3,7 +3,7 @@
  *   @brief  Source file for the ADP1050 IIO Driver
  *   @author Radu Sabau (radu.sabau@analog.com)
 ********************************************************************************
- * Copyright 2024(c) Analog Devices, Inc.
+ * Copyright (c) 2024-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -1336,7 +1336,6 @@ int adp1050_iio_remove(struct adp1050_iio_desc *iio_desc)
 	if (!iio_desc)
 		return -ENODEV;
 
-	no_os_free(iio_desc->iio_dev->channels);
 	adp1050_remove(iio_desc->adp1050_desc);
 	no_os_free(iio_desc);
 

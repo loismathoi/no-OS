@@ -3,7 +3,7 @@
  *   @brief  Source file for the LTM4700 IIO Driver
  *   @author Carlos Jones Jr (carlosjr.jones@analog.com)
 ********************************************************************************
- * Copyright 2026(c) Analog Devices, Inc.
+ * Copyright (c) 2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -931,15 +931,10 @@ error:
  */
 int ltm4700_iio_remove(struct ltm4700_iio_desc *desc)
 {
-	int ret;
-
 	if (!desc)
 		return -EINVAL;
 
-	ret = ltm4700_remove(desc->ltm4700_dev);
-	if (ret)
-		return ret;
-
+	ltm4700_remove(desc->ltm4700_dev);
 	no_os_free(desc);
 
 	return 0;

@@ -3,7 +3,7 @@
  *   @brief  Compatibility defines for Vitis 2025+ BSP changes.
  *   @author Stefan Popa (stefan.popa@analog.com)
 ********************************************************************************
- * Copyright 2026(c) Analog Devices, Inc.
+ * Copyright (c) 2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -34,6 +34,13 @@
  * macros.  In Vitis 2025+ these are no longer reachable through xparameters.h
  * alone; bspconfig.h also brings xparameters_ps.h on PS designs. */
 #include "bspconfig.h"
+
+/* The Cortex-R5 BSP guards xparameters_ps.h as XPARAMETERS_PS_H_, while the
+ * platform code tests the A53/A72 name. Alias it, or PS-only paths such as
+ * the UART interrupt setup are compiled out on the R5. */
+#if defined(XPARAMETERS_PS_H_) && !defined(_XPARAMETERS_PS_H_)
+#define _XPARAMETERS_PS_H_
+#endif
 
 /* Zynq PS7 */
 #ifndef XPAR_PS7_SPI_0_DEVICE_ID

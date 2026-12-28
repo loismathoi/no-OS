@@ -22,9 +22,20 @@ sources and headers::
 
     /* SPDX-License-Identifier: BSD-3-Clause */
 
-For scripts and other ``#``-comment files::
+For scripts and other ``#``-comment files (Python, shell, YAML, ...),
+place the SPDX tag first and the copyright line directly below it,
+immediately after the shebang line (if any)::
 
+    #!/usr/bin/env python3
     # SPDX-License-Identifier: BSD-3-Clause
+    # Copyright (c) 2026 Analog Devices, Inc.
+
+New files carry the current year. When a file is modified in a later
+year than its copyright year, keep the original year as the start and
+extend the end of the range to the year of the change, e.g. a file added
+in 2020 and last modified in 2023 carries ``Copyright (c) 2020-2023``.
+Only Analog Devices' copyright lines are updated this way; third-party
+copyright notices are kept as they are.
 
 The SPDX tag is authoritative for that file, and is required for new
 no-OS code because it is precise and machine parsable. Analog Devices'
@@ -58,6 +69,7 @@ collected under ``LICENSES/``, one file per license, grouped by role:
   driver subtree and the matching example project (detailed below):
   ``LicenseRef-ADI-API-License``,
   ``LicenseRef-ADI-ADRV9025-SLA``, ``LicenseRef-ADI-ADRV9001-SLA``,
+  ``LicenseRef-ADI-ADRV910X-SLA``,
   ``LicenseRef-ADI-AD9084-SLA`` and
   ``LicenseRef-ADI-AD937X-Firmware-CTSLA``.
 
@@ -94,6 +106,17 @@ REUSE-style repository-local identifiers:
   SDK (navassa) vendor API files under
   ``drivers/rf-transceiver/navassa`` and the generated profiles of the
   adrv9001 project; the same non-permissive ADI "API license" family.
+- ``LicenseRef-ADI-ADRV910X-SLA`` — the ADI "Software License
+  Agreement" ``20240801-ADRV910X-CTSLA`` shipped with the ADRV910x SDK
+  (niue), carried by the generated profiles of the adrv910x project and
+  governing the vendor API files under ``drivers/rf-transceiver/niue``
+  (``common/``, ``devices/`` and ``platforms/``) and the PS1 ARM and
+  stream firmware images under ``drivers/rf-transceiver/niue/firmware``;
+  the same non-permissive ADI "API license" family. The vendor API files
+  carry it as an SPDX tag on their first line and are otherwise
+  unmodified; the binary images cannot carry one. The SDK copy of the
+  agreement is kept as
+  ``drivers/rf-transceiver/niue/license/2024-08-01-adrv910x-click-thru-SLA.pdf``.
 - ``LicenseRef-ADI-AD9084-SLA`` — the ADI "Software License
   Agreement" ``2026-05-25-AD9084-SDK-2.1.0-GA-SLA`` carried by the
   AD9084/AD9088 SDK (Apollo) vendor API files and firmware images under

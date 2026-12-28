@@ -3,7 +3,7 @@
  *   @brief  Source file of the ADIN1110 driver.
  *   @author Ciprian Regus (ciprian.regus@analog.com)
 ********************************************************************************
- * Copyright 2023(c) Analog Devices, Inc.
+ * Copyright (c) 2023-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -744,13 +744,19 @@ static int adin1110_check_reset(struct adin1110_desc *desc)
 	uint32_t reg_val;
 	int ret;
 
-	ret = adin1110_reg_read(desc, ADIN1110_STATUS0_REG, &reg_val);
-	if (ret)
-		return ret;
+	/*
+	 * In OA TC6 mode, oa_tc6_init() already waited for RESETC and cleared
+	 * it (write 1 to clear), so it can't be checked again here.
+	 */
+	if (!desc->oa_tc6_spi) {
+		ret = adin1110_reg_read(desc, ADIN1110_STATUS0_REG, &reg_val);
+		if (ret)
+			return ret;
 
-	reg_val = no_os_field_get(ADIN1110_RESETC_MASK, reg_val);
-	if (!reg_val)
-		return -EBUSY;
+		reg_val = no_os_field_get(ADIN1110_RESETC_MASK, reg_val);
+		if (!reg_val)
+			return -EBUSY;
+	}
 
 	return adin1110_reg_update(desc, ADIN1110_CONFIG1_REG,
 				   ADIN1110_CONFIG1_SYNC, ADIN1110_CONFIG1_SYNC);

@@ -196,6 +196,50 @@ int spi_dma_platform_init(void);
 #if defined(STM32F7)
 
 /*
+ * SPI initiator/target loopback:
+ *   Initiator = SPI1, target = SPI5. SPI5 is chosen because its SCK/MISO/MOSI
+ *   (PF7/PF8/PF9) are all broken out on the populated Zio connector CN9, so the
+ *   whole test wires up with plain jumpers -- no soldering of the morpho header
+ *   (SPI3's SCK PC10 is morpho-only). The slave uses software NSS and is
+ *   permanently selected, so it needs no NSS pin or wire. CubeMX maps only
+ *   SPI1, so spi_platform_init() brings up SPI5's clock, pins (PF7/8/9) and
+ *   NVIC and installs SPI5_IRQHandler -> capi_spi_isr. The test calls
+ *   SPI_PLATFORM_SET_TARGET() after init so that vector reaches the target.
+ * Wiring (RX direction): PA5(D13)->PF7/CN9.24 (SCK), PA7(D11)->PF9/CN9.26
+ *   (MOSI); PF8/CN9.22 (MISO) left open; keep the PA7<->PA6 (D11<->D12) strap.
+ *   PA7 fans out to both PA6 and PF9 -- join them on a breadboard row or a
+ *   Y-splitter (still solderless).
+ */
+#define SPI_HAS_TARGET		1
+#define SPI_TARGET_IDENTIFIER	((uint64_t)(uintptr_t)SPI5)
+extern SPI_HandleTypeDef hspi5;
+#define SPI_TARGET_EXTRA_INIT	{ .hspi = &hspi5, \
+				  .get_input_clock = NULL, \
+				  .alternate = 0U, \
+				  .dma_handle = NULL, \
+				  .dma_min_len = 1U, \
+				  .irq_num = SPI5_IRQn }
+
+/*
+ * SPI target (slave) ops and platform glue. Defined only on boards that declare
+ * a target (SPI_TARGET_IDENTIFIER). spi_platform_init() lives in
+ * spi_platform_init.c (gated on SPI_TARGET_OPS) and brings up the second SPI
+ * controller; SPI_PLATFORM_SET_TARGET() routes its IRQ vector to the handle.
+ */
+#ifdef SPI_TARGET_IDENTIFIER
+#define SPI_TARGET_OPS		&stm32_capi_spi_ops
+#define SPI_TARGET_EXTRA_TYPE	struct stm32_spi_extra_config
+
+struct capi_spi_controller_handle;
+int spi_platform_init(void);
+void spi_platform_deinit(void);
+void spi_platform_set_target_handle(struct capi_spi_controller_handle *handle);
+#define SPI_PLATFORM_INIT()		spi_platform_init()
+#define SPI_PLATFORM_DEINIT()		spi_platform_deinit()
+#define SPI_PLATFORM_SET_TARGET(h)	spi_platform_set_target_handle(h)
+#endif /* SPI_TARGET_IDENTIFIER */
+
+/*
  * TIM2 on NUCLEO-F767ZI: 32-bit general-purpose timer on APB1.
  * The driver uses identifier=2 to select TIM2 via get_timer_base_from_identifier()
  * and auto-detects the APB1 clock. output_freq_hz=1 MHz gives 1 us resolution.
@@ -270,6 +314,8 @@ void i2c_platform_set_target_handle(struct capi_i2c_controller_handle *handle);
 #define DMA_OPS			&stm32_capi_dma_ops
 #define DMA_IDENTIFIER		0U
 #define DMA_NUM_CHANS		3U
+/* Most channels one controller handle accepts; init rejects more. */
+#define DMA_MAX_CHANS		STM32_CAPI_DMA_MAX_CHANS
 #define DMA_XFER_EXTRA_TYPE	struct stm32_dma_chan_extra_config
 #define DMA_XFER_EXTRA_INIT	{ .hdma = &(DMA_HandleTypeDef){ \
 					.Instance = DMA2_Stream0 }, \
@@ -301,6 +347,74 @@ void i2c_platform_set_target_handle(struct capi_i2c_controller_handle *handle);
  * finishes. The DMA ASYNC case is therefore skipped on this platform.
  */
 #define DMA_HAS_IRQ		0
+
+/* newlib reports the live heap, so the DMA teardown case can detect leaks. */
+#include <malloc.h>
+#include "stm32_capi_dma_priv.h"
+#define DMA_HEAP_USED()		((uint32_t)mallinfo().uordblks)
+#define DMA_USER_HANDLE_INIT()	CAPI_DMA_HANDLE_STM32_INIT()
+
+/*
+ * Error injection: the FIFO error race cannot be provoked on demand, so the
+ * FIFO_ERR case reports errors through the HAL error callback by hand.
+ */
+#define DMA_HAS_ERR_INJECT	1
+uint32_t dma_platform_inject_error(struct capi_dma_chan *chan, uint32_t err);
+#define DMA_INJECT_ERROR(chan, err)	dma_platform_inject_error((chan), (err))
+#define DMA_ERR_FIFO		HAL_DMA_ERROR_FE
+#define DMA_ERR_TRANSFER	HAL_DMA_ERROR_TE
+#define DMA_FIFO_XFER_EXTRA_INIT	{ .hdma = &(DMA_HandleTypeDef){ \
+					.Instance = DMA2_Stream0, \
+					.Init = { .FIFOMode = DMA_FIFOMODE_ENABLE, \
+						  .FIFOThreshold = DMA_FIFO_THRESHOLD_FULL } }, \
+				  .ch_num = DMA_CHANNEL_0, \
+				  .mem_increment = true, \
+				  .per_increment = true, \
+				  .mem_data_alignment = CAPI_DMA_DATA_ALIGN_BYTE, \
+				  .per_data_alignment = CAPI_DMA_DATA_ALIGN_BYTE, \
+				  .dma_mode = CAPI_DMA_NORMAL_MODE, \
+				  .trig = NULL }
+
+/*
+ * The SPI1 RX stream (DMA2 stream 2, channel 3) waits for SPI1 receive
+ * requests. With SPI1's RX DMA request off none ever comes, so a transfer
+ * from SPI1->DR stays in flight until it is stopped.
+ */
+#define DMA_HAS_STALL_CHAN	1
+#define DMA_STALL_CHAN_ID	SPI_RXDMA_CH_ID
+#define DMA_STALL_SRC		((capi_dma_glbl_addr_t)&SPI1->DR)
+#define DMA_STALL_XFER_EXTRA_INIT	{ .hdma = &(DMA_HandleTypeDef){ \
+					.Instance = DMA2_Stream2 }, \
+				  .ch_num = DMA_CHANNEL_3, \
+				  .mem_increment = true, \
+				  .per_increment = false, \
+				  .mem_data_alignment = CAPI_DMA_DATA_ALIGN_BYTE, \
+				  .per_data_alignment = CAPI_DMA_DATA_ALIGN_BYTE, \
+				  .dma_mode = CAPI_DMA_NORMAL_MODE, \
+				  .trig = NULL }
+#define DMA_STALL_STREAM_ENABLED()	((DMA2_Stream2->CR & DMA_SxCR_EN) != 0U)
+#define DMA_STALL_IRQ_DISABLE()		HAL_NVIC_DisableIRQ(SPI_RXDMA_IRQN)
+#define DMA_STALL_IRQ_SET_PENDING()	HAL_NVIC_SetPendingIRQ(SPI_RXDMA_IRQN)
+#define DMA_STALL_IRQ_IS_PENDING()	\
+	(HAL_NVIC_GetPendingIRQ(SPI_RXDMA_IRQN) != 0U)
+
+/*
+ * The SPI RX channel (DMA2 stream 2) is interrupt-driven and can also do
+ * memory-to-memory, so the BUSY case uses it. Its NVIC line is masked for the
+ * case, which keeps a finished transfer reported as still running.
+ */
+#define DMA_HAS_BUSY_CHAN	1
+#define DMA_IRQ_CHAN_ID		SPI_RXDMA_CH_ID
+#define DMA_IRQ_XFER_EXTRA_INIT	{ .hdma = &(DMA_HandleTypeDef){ \
+					.Instance = DMA2_Stream2 }, \
+				  .ch_num = DMA_CHANNEL_0, \
+				  .mem_increment = true, \
+				  .per_increment = true, \
+				  .mem_data_alignment = CAPI_DMA_DATA_ALIGN_BYTE, \
+				  .per_data_alignment = CAPI_DMA_DATA_ALIGN_BYTE, \
+				  .dma_mode = CAPI_DMA_NORMAL_MODE, \
+				  .trig = NULL }
+#define DMA_IRQ_MASK()		HAL_NVIC_DisableIRQ(SPI_RXDMA_IRQN)
 
 /* Largest buffer the DMA sizes sweep / increment cases allocate (bytes). */
 #define DMA_MAX_XFER_SIZE	256U

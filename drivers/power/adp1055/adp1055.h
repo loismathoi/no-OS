@@ -3,7 +3,7 @@
  *   @brief  Header file for the ADP1055 Driver
  *   @author Ivangil Mercano (Ivangil.mercano@analog.com)
 ********************************************************************************
- * Copyright 2025(c) Analog Devices, Inc.
+ * Copyright (c) 2025-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -505,7 +505,7 @@ int adp1055_write(struct adp1055_desc *desc, uint16_t command, uint16_t data,
 
 /** Read data from ADP1055 */
 int adp1055_read(struct adp1055_desc *desc, uint16_t command, uint8_t *data,
-		 uint8_t bytes_number);
+		 uint8_t byte_num);
 
 /** Initialize the ADP1055 device. */
 int adp1055_init(struct adp1055_desc **desc,

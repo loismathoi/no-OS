@@ -3,7 +3,7 @@
  *   @brief  Defines common data to be used by adf4368 examples.
  *   @author Sirac Kucukarabacioglu (sirac.kucukarabacioglu@analog.com)
 ********************************************************************************
- * Copyright 2024(c) Analog Devices, Inc.
+ * Copyright (c) 2024-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -42,4 +42,5 @@ struct adf4368_init_param adf4368_ip = {
 	.ref_div = 1,
 	.cp_i = 14,
 	.ld_count = 12,
+	.mute_nclk_toggle_en = false,
 };

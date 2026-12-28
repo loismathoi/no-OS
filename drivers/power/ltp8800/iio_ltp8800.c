@@ -3,7 +3,7 @@
  *   @brief  Source file for the LTP8800 IIO Driver
  *   @author Cedric Justine Encarnacion (cedricjustine.encarnacion@analog.com)
 ********************************************************************************
- * Copyright 2024(c) Analog Devices, Inc.
+ * Copyright (c) 2024-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -779,7 +779,6 @@ int ltp8800_iio_remove(struct ltp8800_iio_desc *iio_desc)
 	if (!iio_desc)
 		return -ENODEV;
 
-	no_os_free(iio_desc->iio_dev->channels);
 	ltp8800_remove(iio_desc->ltp8800_dev);
 	no_os_free(iio_desc);
 

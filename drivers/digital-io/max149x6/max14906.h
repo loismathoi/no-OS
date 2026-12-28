@@ -3,7 +3,7 @@
  *   @brief  Header file of MAX14906 Driver.
  *   @author Ciprian Regus (ciprian.regus@analog.com)
 ********************************************************************************
- * Copyright 2023(c) Analog Devices, Inc.
+ * Copyright (c) 2023-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -91,10 +91,12 @@ int max14906_ch_get(struct max149x6_desc *, uint32_t, uint32_t *);
 int max14906_ch_set(struct max149x6_desc *, uint32_t, uint32_t);
 
 /** Configure a channel's function */
-int max14906_ch_func(struct max149x6_desc *, uint32_t, enum max14906_function);
+int max14906_ch_func(struct max149x6_desc *desc, uint32_t ch,
+		     enum max14906_function function);
 
 /** Configure the current limit for output channels */
-int max14906_climit_set(struct max149x6_desc *, uint32_t, enum max14906_climit);
+int max14906_climit_set(struct max149x6_desc *desc, uint32_t ch,
+			enum max14906_climit climit);
 
 /** Read an output channel's current limit */
 int max14906_climit_get(struct max149x6_desc *, uint32_t,

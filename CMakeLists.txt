@@ -137,6 +137,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "No CMAKE_BUILD_TYPE set, defaulting to RelWithDebInfo")
 endif()
 
+if(PLATFORM STREQUAL "altera")
+    include(altera/altera_toolchain_env)
+    _altera_require_compiler(C)
+    _altera_require_compiler(CXX)
+    _altera_require_compiler(ASM)
+endif()
+
 # Board compatibility checking
 # include(BoardCompatibility)
 
@@ -203,17 +210,30 @@ else()
   set(VENV_PYTHON_EXE "${VENV_DIR}/bin/python3")
 endif()
 
+set(REQS_FILE "${NO_OS_DIR}/tools/scripts/requirements.txt")
+set(REQS_STAMP "${VENV_DIR}/.requirements.sha256")
+
 if(NOT EXISTS "${VENV_PYTHON_EXE}")
   message(STATUS "Creating Python virtual environment in ${VENV_DIR}")
   no_os_run_checked(
     WHAT "creating the Python virtual environment in ${VENV_DIR}"
     COMMAND ${Python3_EXECUTABLE} -m venv ${VENV_DIR})
+endif()
 
-  set(REQS_FILE "${NO_OS_DIR}/tools/scripts/requirements.txt")
+# (Re)install the requirements whenever requirements.txt changes, not only
+# when the venv is created, so existing checkouts pick up new dependencies.
+file(SHA256 "${REQS_FILE}" _reqs_hash)
+set(_reqs_installed_hash "")
+if(EXISTS "${REQS_STAMP}")
+  file(READ "${REQS_STAMP}" _reqs_installed_hash)
+  string(STRIP "${_reqs_installed_hash}" _reqs_installed_hash)
+endif()
+if(NOT _reqs_hash STREQUAL _reqs_installed_hash)
   message(STATUS "Installing Python dependencies from ${REQS_FILE}")
   no_os_run_checked(
     WHAT "installing Python dependencies from ${REQS_FILE}"
     COMMAND ${VENV_PYTHON_EXE} -m pip install -r ${REQS_FILE})
+  file(WRITE "${REQS_STAMP}" "${_reqs_hash}\n")
 endif()
 
 if(NOT ${NATIVE_BUILD})
@@ -357,7 +377,7 @@ add_custom_command(
     --build_dir ${CMAKE_CURRENT_BINARY_DIR}/build
     --update
 
-    DEPENDS ${CONFIG_FILE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/scripts/generate_config.py ${ALL_KCONFIG_FILES} $<$<BOOL:${PROJECT_DEFCONFIG}>:${PROJECT_DEFCONFIG_PATH}>
+    DEPENDS ${CONFIG_FILE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/scripts/generate_config.py ${CMAKE_CURRENT_SOURCE_DIR}/tools/scripts/no_os_tools/kconfig.py ${ALL_KCONFIG_FILES} $<$<BOOL:${PROJECT_DEFCONFIG}>:${PROJECT_DEFCONFIG_PATH}>
     COMMENT "Generating CMake config variables and C header from config"
 )
 

@@ -3,7 +3,7 @@
  *   @brief  Header file of MAX14916 Driver.
  *   @author Radu Sabau (radu.sabau@analog.com)
 ********************************************************************************
- * Copyright 2023(c) Analog Devices, Inc.
+ * Copyright (c) 2023-2026 Analog Devices, Inc.
  *
  * SPDX-License-Identifier: BSD-3-Clause
 *******************************************************************************/
@@ -85,20 +85,23 @@ int max14916_ch_get(struct max149x6_desc *, uint32_t, uint32_t *);
 int max14916_ch_set(struct max149x6_desc *, uint32_t, uint32_t);
 
 /** Set SLED to on/off */
-int max14916_sled_set(struct max149x6_desc *, uint32_t,
-		      enum max14916_sled_state);
+int max14916_sled_set(struct max149x6_desc *desc, uint32_t ch,
+		      enum max14916_sled_state state);
 
 /** Set minimum on-time for the fault LEDs. */
-int max14916_fled_time_set(struct max149x6_desc *, enum max14916_fled_time);
+int max14916_fled_time_set(struct max149x6_desc *desc,
+			   enum max14916_fled_time fled_time);
 
 /** Set watchdog timeout for the MAX14916 device. */
-int max14916_set_wd(struct max149x6_desc *, enum max14916_wd);
+int max14916_set_wd(struct max149x6_desc *desc, enum max14916_wd wd);
 
 /** Set current magnitude for the MAX14916 device current source. */
-int max14916_set_ow_off(struct max149x6_desc *, enum max14916_ow_off_cs);
+int max14916_set_ow_off(struct max149x6_desc *desc,
+			enum max14916_ow_off_cs ow_off_cs);
 
 /** Set threshold for short to vdd for the MAX14916 device. */
-int max14916_set_sht_vdd_thr(struct max149x6_desc *, enum max14916_sht_vdd_thr);
+int max14916_set_sht_vdd_thr(struct max149x6_desc *desc,
+			     enum max14916_sht_vdd_thr sht_vdd_thr);
 
 /** Initialize and configure the MAX14916 device */
 int max14916_init(struct max149x6_desc **, struct max149x6_init_param *);
