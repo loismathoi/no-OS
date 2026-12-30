@@ -18,6 +18,7 @@
 #include "aducm3029_uart.h"
 #include "aducm3029_i2c.h"
 #include "aducm3029_irq.h"
+#include "aducm3029_timer.h"
 #include "aducm3029_gpio_irq.h"
 #include "aducm3029_uart_stdio.h"
 
@@ -32,6 +33,10 @@
 #define RESET_PORT		3
 #define GP0_PIN			15 // 0.15
 #define GP0_PORT		6
+#define RUN_LED_PIN		32 // 2.00
+#define ERR_LED_PIN		31 // 1.15
+#define RUN_LED_TOGGLE_HZ	2 // 1 Hz blink
+#define LED_HOLD_TICKS		2 // 0.5 to 1 s, in RUN LED toggles
 #define INT_IRQn		GP0_PIN
 #define UART_OPS		&aducm_uart_ops
 #define IRQ_OPS			&aducm_irq_ops
@@ -39,6 +44,7 @@
 #define GPIO_OPS		&aducm_gpio_ops
 #define SPI_OPS			&aducm_spi_ops
 #define I2C_OPS			&aducm_i2c_ops
+#define TIMER_OPS		&aducm_timer_ops
 
 #define GPIO_IRQ_CTRL_ID	ADUCM_GPIO_B_GROUP_SOFT_CTRL
 
