@@ -74,7 +74,7 @@ static void aducm_uart_callback(void *ctx, uint32_t event, void *buff)
 {
 	struct no_os_aducm_uart_desc	*extra = ctx;
 	uint32_t		len;
-	struct irq_action *action;
+	struct irq_action *action = NULL;
 
 	switch (event) {
 	/* Read done */
